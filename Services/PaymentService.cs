@@ -111,8 +111,22 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("SELECT ValueJson FROM sitecontent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
-            var val = await cmd.ExecuteScalarAsync() as string;
+            string? val = null;
+            try
+            {
+                using var cmd = new MySqlCommand("SELECT ValueJson FROM SiteContent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
+                val = await cmd.ExecuteScalarAsync() as string;
+            }
+            catch
+            {
+                try
+                {
+                    using var cmd = new MySqlCommand("SELECT ValueJson FROM sitecontent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
+                    val = await cmd.ExecuteScalarAsync() as string;
+                }
+                catch { }
+            }
+
             if (!string.IsNullOrEmpty(val))
             {
                 try
@@ -132,16 +146,49 @@ namespace SriSakthiLodge_API.Services
             await conn.OpenAsync();
 
             var json = System.Text.Json.JsonSerializer.Serialize(model);
+            var safeUser = string.IsNullOrWhiteSpace(username) ? "admin" : username;
 
-            using var cmd = new MySqlCommand(@"
-                INSERT INTO sitecontent (ContentKey, ValueJson, IsDraft, UpdatedAt, UpdatedBy)
-                VALUES ('upi_settings', @json, 0, NOW(), @username)
-                ON DUPLICATE KEY UPDATE ValueJson = @json, UpdatedAt = NOW(), UpdatedBy = @username", conn);
+            // Ensure SiteContent table exists safely so queries never throw 500
+            try
+            {
+                using var ensureCmd = new MySqlCommand(@"
+                    CREATE TABLE IF NOT EXISTS SiteContent (
+                        Id INT AUTO_INCREMENT PRIMARY KEY,
+                        ContentKey VARCHAR(100) NOT NULL UNIQUE,
+                        ValueJson LONGTEXT NOT NULL,
+                        IsDraft TINYINT(1) NOT NULL DEFAULT 0,
+                        UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                        UpdatedBy VARCHAR(100) NULL
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;", conn);
+                await ensureCmd.ExecuteNonQueryAsync();
+            }
+            catch { }
 
-            cmd.Parameters.AddWithValue("@json", json);
-            cmd.Parameters.AddWithValue("@username", username);
+            try
+            {
+                using var cmd = new MySqlCommand(@"
+                    INSERT INTO SiteContent (ContentKey, ValueJson, IsDraft, UpdatedAt, UpdatedBy)
+                    VALUES ('upi_settings', @json, 0, NOW(), @username)
+                    ON DUPLICATE KEY UPDATE ValueJson = @json, IsDraft = 0, UpdatedAt = NOW(), UpdatedBy = @username", conn);
 
-            return await cmd.ExecuteNonQueryAsync() > 0;
+                cmd.Parameters.AddWithValue("@json", json);
+                cmd.Parameters.AddWithValue("@username", safeUser);
+
+                return await cmd.ExecuteNonQueryAsync() > 0;
+            }
+            catch (MySqlException)
+            {
+                // Fallback for case-insensitive setups
+                using var cmd = new MySqlCommand(@"
+                    INSERT INTO sitecontent (ContentKey, ValueJson, IsDraft, UpdatedAt, UpdatedBy)
+                    VALUES ('upi_settings', @json, 0, NOW(), @username)
+                    ON DUPLICATE KEY UPDATE ValueJson = @json, IsDraft = 0, UpdatedAt = NOW(), UpdatedBy = @username", conn);
+
+                cmd.Parameters.AddWithValue("@json", json);
+                cmd.Parameters.AddWithValue("@username", safeUser);
+
+                return await cmd.ExecuteNonQueryAsync() > 0;
+            }
         }
 
         public async Task<bool> SubmitUpiPaymentAsync(SubmitUpiPaymentRequest req)

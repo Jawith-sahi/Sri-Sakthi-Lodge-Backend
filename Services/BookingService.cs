@@ -96,8 +96,18 @@ namespace SriSakthiLodge_API.Services
         {
             try
             {
-                using var cmd = new MySqlCommand("SELECT ValueJson FROM sitecontent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
-                var val = await cmd.ExecuteScalarAsync() as string;
+                string? val = null;
+                try
+                {
+                    using var cmd = new MySqlCommand("SELECT ValueJson FROM SiteContent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
+                    val = await cmd.ExecuteScalarAsync() as string;
+                }
+                catch
+                {
+                    using var cmd = new MySqlCommand("SELECT ValueJson FROM sitecontent WHERE ContentKey = 'upi_settings' LIMIT 1", conn);
+                    val = await cmd.ExecuteScalarAsync() as string;
+                }
+
                 if (!string.IsNullOrEmpty(val))
                 {
                     using var doc = System.Text.Json.JsonDocument.Parse(val);
