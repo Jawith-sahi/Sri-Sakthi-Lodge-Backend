@@ -17,11 +17,190 @@ namespace SriSakthiLodge_API.Services
             _logger = logger;
         }
 
+        /// <summary>
+        /// Cleans up orphan room units / slugs from soft-deleted rooms and ensures active rooms
+        /// have their physical room units provisioned and synchronized.
+        /// </summary>
+        private async Task EnsureRoomUnitsSyncedAsync(MySqlConnection conn)
+        {
+            try
+            {
+                // 1. Release slugs of soft-deleted rooms so they never clash
+                using (var cleanDeletedCmd = new MySqlCommand(
+                    "UPDATE Rooms SET Slug = CONCAT(Slug, '-deleted-', Id, '-', UNIX_TIMESTAMP()) WHERE IsDeleted = 1 AND Slug NOT LIKE '%-deleted-%'", conn))
+                {
+                    await cleanDeletedCmd.ExecuteNonQueryAsync();
+                }
+
+                // 2. Clean orphan RoomUnits from soft-deleted rooms so room numbers are free
+                using (var cleanUnitsCmd = new MySqlCommand(
+                    "DELETE ru FROM RoomUnits ru INNER JOIN Rooms r ON r.Id = ru.RoomId WHERE r.IsDeleted = 1", conn))
+                {
+                    await cleanUnitsCmd.ExecuteNonQueryAsync();
+                }
+
+                // 3. Find active rooms that currently have 0 rows in RoomUnits
+                var missingUnitsRooms = new List<(int Id, string Slug, string NameEn, int TotalUnits)>();
+                using (var checkCmd = new MySqlCommand(
+                    @"SELECT r.Id, r.Slug, r.NameEn, r.TotalUnits 
+                      FROM Rooms r 
+                      WHERE r.IsDeleted = 0 
+                        AND NOT EXISTS (SELECT 1 FROM RoomUnits ru WHERE ru.RoomId = r.Id AND ru.IsActive = 1)", conn))
+                {
+                    using var r = await checkCmd.ExecuteReaderAsync();
+                    while (await r.ReadAsync())
+                    {
+                        missingUnitsRooms.Add((
+                            r.GetInt32("Id"),
+                            r.GetString("Slug"),
+                            r.GetString("NameEn"),
+                            r.GetInt32("TotalUnits")
+                        ));
+                    }
+                }
+
+                if (missingUnitsRooms.Count > 0)
+                {
+                    // Fetch all currently used room numbers across active rooms to prevent collision
+                    var usedNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    using (var usedCmd = new MySqlCommand("SELECT RoomNumber FROM RoomUnits", conn))
+                    {
+                        using var r = await usedCmd.ExecuteReaderAsync();
+                        while (await r.ReadAsync())
+                        {
+                            usedNumbers.Add(r.GetString("RoomNumber"));
+                        }
+                    }
+
+                    foreach (var rm in missingUnitsRooms)
+                    {
+                        var targetCount = rm.TotalUnits > 0 && rm.TotalUnits < 999 ? rm.TotalUnits : 4;
+                        var candidateNumbers = new List<string>();
+
+                        if (rm.Id == 8 || rm.Slug.Contains("single"))
+                        {
+                            // Single Bed Room matches physical units 301..304
+                            candidateNumbers = new List<string> { "301", "302", "303", "304" };
+                        }
+                        else if (rm.Id == 9 || rm.Slug.Contains("double"))
+                        {
+                            // Double Bed Room matches physical units 201..205
+                            candidateNumbers = new List<string> { "201", "202", "203", "204", "205" };
+                        }
+                        else
+                        {
+                            var floorStarts = new int[] { 101, 201, 301, 401, 501, 601, 701 };
+                            foreach (var start in floorStarts)
+                            {
+                                var testRange = Enumerable.Range(start, targetCount).Select(n => n.ToString()).ToList();
+                                if (!testRange.Any(n => usedNumbers.Contains(n)))
+                                {
+                                    candidateNumbers = testRange;
+                                    break;
+                                }
+                            }
+                            if (candidateNumbers.Count == 0)
+                            {
+                                candidateNumbers = Enumerable.Range(rm.Id * 100 + 1, targetCount).Select(n => n.ToString()).ToList();
+                            }
+                        }
+
+                        foreach (var n in candidateNumbers) usedNumbers.Add(n);
+                        await SyncRoomUnitsAsync(conn, rm.Id, candidateNumbers, targetCount);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "EnsureRoomUnitsSyncedAsync warning");
+            }
+        }
+
+        /// <summary>
+        /// Directly synchronizes physical room units for a specific room ID using robust parameterized queries
+        /// with ON DUPLICATE KEY UPDATE so old references or duplicate collisions never fail.
+        /// </summary>
+        private async Task SyncRoomUnitsAsync(MySqlConnection conn, int roomId, List<string>? roomNumbers, int totalUnits)
+        {
+            try
+            {
+                // Clear any units held by soft-deleted rooms
+                using (var cleanCmd = new MySqlCommand(
+                    "DELETE ru FROM RoomUnits ru INNER JOIN Rooms r ON r.Id = ru.RoomId WHERE r.IsDeleted = 1", conn))
+                {
+                    await cleanCmd.ExecuteNonQueryAsync();
+                }
+
+                var cleanList = (roomNumbers ?? new List<string>())
+                    .Select(s => s?.Trim() ?? "")
+                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                // If empty but totalUnits > 0, generate fallback sequential units
+                if (cleanList.Count == 0 && totalUnits > 0 && totalUnits < 999)
+                {
+                    var startNum = roomId == 8 ? 301 : roomId == 9 ? 201 : (roomId * 100 + 1);
+                    cleanList = Enumerable.Range(startNum, totalUnits).Select(n => n.ToString()).ToList();
+                }
+
+                // Upsert each room number
+                foreach (var num in cleanList)
+                {
+                    var floor = "Ground Floor";
+                    if (num.StartsWith("1")) floor = "1st Floor";
+                    else if (num.StartsWith("2")) floor = "2nd Floor";
+                    else if (num.StartsWith("3")) floor = "3rd Floor";
+                    else if (num.StartsWith("4")) floor = "4th Floor";
+                    else if (num.StartsWith("5")) floor = "5th Floor";
+
+                    using var upsertCmd = new MySqlCommand(@"
+                        INSERT INTO RoomUnits (RoomId, RoomNumber, Floor, IsActive)
+                        VALUES (@roomId, @num, @floor, 1)
+                        ON DUPLICATE KEY UPDATE RoomId = @roomId, Floor = @floor, IsActive = 1;", conn);
+                    upsertCmd.Parameters.AddWithValue("@roomId", roomId);
+                    upsertCmd.Parameters.AddWithValue("@num", num);
+                    upsertCmd.Parameters.AddWithValue("@floor", floor);
+                    await upsertCmd.ExecuteNonQueryAsync();
+                }
+
+                // Delete any room units for this room that are no longer in the list
+                if (cleanList.Count > 0)
+                {
+                    var paramNames = new List<string>();
+                    using var delCmd = new MySqlCommand();
+                    delCmd.Connection = conn;
+                    for (int i = 0; i < cleanList.Count; i++)
+                    {
+                        var pName = $"@p{i}";
+                        paramNames.Add(pName);
+                        delCmd.Parameters.AddWithValue(pName, cleanList[i]);
+                    }
+                    delCmd.CommandText = $"DELETE FROM RoomUnits WHERE RoomId = {roomId} AND RoomNumber NOT IN ({string.Join(",", paramNames)})";
+                    await delCmd.ExecuteNonQueryAsync();
+                }
+
+                // Keep TotalUnits count in sync
+                using (var updateUnitsCmd = new MySqlCommand(
+                    "UPDATE Rooms SET TotalUnits = (SELECT COUNT(*) FROM RoomUnits WHERE RoomId = @roomId AND IsActive = 1) WHERE Id = @roomId AND TotalUnits < 999", conn))
+                {
+                    updateUnitsCmd.Parameters.AddWithValue("@roomId", roomId);
+                    await updateUnitsCmd.ExecuteNonQueryAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to sync room units for roomId: {RoomId}", roomId);
+            }
+        }
+
         public async Task<List<Room>> GetAllPublicAsync()
         {
             var rooms = new List<Room>();
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             using var cmd = new MySqlCommand("sp_Rooms_GetAll_Public", conn) { CommandType = CommandType.StoredProcedure };
             using var r = await cmd.ExecuteReaderAsync();
@@ -75,6 +254,26 @@ namespace SriSakthiLodge_API.Services
                 }
             }
 
+            // Populate room numbers for all public rooms
+            if (rooms.Count > 0)
+            {
+                var roomIds = string.Join(",", rooms.Select(x => x.Id));
+                using var unitsCmd = new MySqlCommand(
+                    $"SELECT RoomId, RoomNumber FROM RoomUnits WHERE RoomId IN ({roomIds}) AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
+                    conn);
+                using var unitsReader = await unitsCmd.ExecuteReaderAsync();
+                var dict = rooms.ToDictionary(x => x.Id, x => x.RoomNumbers);
+                while (await unitsReader.ReadAsync())
+                {
+                    var roomId = unitsReader.GetInt32("RoomId");
+                    var num = unitsReader.GetString("RoomNumber");
+                    if (dict.TryGetValue(roomId, out var list))
+                    {
+                        list.Add(num);
+                    }
+                }
+            }
+
             return rooms;
         }
 
@@ -82,6 +281,8 @@ namespace SriSakthiLodge_API.Services
         {
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             using var cmd = new MySqlCommand("sp_Rooms_GetBySlug", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("p_Slug", slug);
@@ -125,6 +326,16 @@ namespace SriSakthiLodge_API.Services
                 }
             }
 
+            using var unitsCmd = new MySqlCommand(
+                "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @roomId AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
+                conn);
+            unitsCmd.Parameters.AddWithValue("@roomId", room.Id);
+            using var unitsReader = await unitsCmd.ExecuteReaderAsync();
+            while (await unitsReader.ReadAsync())
+            {
+                room.RoomNumbers.Add(unitsReader.GetString("RoomNumber"));
+            }
+
             return room;
         }
 
@@ -133,6 +344,8 @@ namespace SriSakthiLodge_API.Services
             var list = new List<AvailableRoom>();
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             using var cmd = new MySqlCommand("sp_Rooms_CheckAvailability", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("p_CheckIn", req.CheckIn);
@@ -207,6 +420,30 @@ namespace SriSakthiLodge_API.Services
                         : new List<string>()
                 });
             }
+
+            // Direct fallback sync if sp_Rooms_CheckAvailability returned empty AllRoomNumbers
+            foreach (var av in list)
+            {
+                if (av.AllRoomNumbers.Count == 0)
+                {
+                    using var unitsCmd = new MySqlCommand(
+                        "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @roomId AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC", conn);
+                    unitsCmd.Parameters.AddWithValue("@roomId", av.Id);
+                    using var unitsR = await unitsCmd.ExecuteReaderAsync();
+                    while (await unitsR.ReadAsync())
+                    {
+                        av.AllRoomNumbers.Add(unitsR.GetString("RoomNumber"));
+                    }
+                    if (av.AvailableRoomNumbers.Count == 0 && av.AllRoomNumbers.Count > 0)
+                    {
+                        av.AvailableRoomNumbers = av.AllRoomNumbers
+                            .Where(n => !av.BookedRoomNumbers.Contains(n) && !av.BlockedRoomNumbers.Contains(n))
+                            .ToList();
+                        av.AvailableUnits = av.AvailableRoomNumbers.Count;
+                    }
+                }
+            }
+
             return list;
         }
 
@@ -215,6 +452,8 @@ namespace SriSakthiLodge_API.Services
             var rooms = new List<Room>();
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             using var cmd = new MySqlCommand("sp_Rooms_GetAll_Admin", conn) { CommandType = CommandType.StoredProcedure };
             using var r = await cmd.ExecuteReaderAsync();
@@ -231,6 +470,8 @@ namespace SriSakthiLodge_API.Services
             var paged = new PagedResult<Room> { Page = page, PageSize = pageSize };
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             var where = "WHERE r.IsDeleted = 0";
             if (!string.IsNullOrWhiteSpace(search))
@@ -289,7 +530,7 @@ namespace SriSakthiLodge_API.Services
             {
                 var roomIds = string.Join(",", paged.Items.Select(x => x.Id));
                 using var unitsCmd = new MySqlCommand(
-                    $"SELECT RoomId, RoomNumber FROM RoomUnits WHERE RoomId IN ({roomIds}) ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
+                    $"SELECT RoomId, RoomNumber FROM RoomUnits WHERE RoomId IN ({roomIds}) AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
                     conn);
                 using var unitsReader = await unitsCmd.ExecuteReaderAsync();
                 var dict = paged.Items.ToDictionary(x => x.Id, x => x.RoomNumbers);
@@ -311,6 +552,8 @@ namespace SriSakthiLodge_API.Services
         {
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
+
+            await EnsureRoomUnitsSyncedAsync(conn);
 
             using var cmd = new MySqlCommand("sp_Rooms_GetById", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("p_Id", id);
@@ -351,6 +594,19 @@ namespace SriSakthiLodge_API.Services
                 while (await r.ReadAsync())
                 {
                     room.RoomNumbers.Add(r.GetString("RoomNumber"));
+                }
+            }
+
+            // Direct check from RoomUnits if empty
+            if (room.RoomNumbers.Count == 0)
+            {
+                using var unitsCmd = new MySqlCommand(
+                    "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @id AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC", conn);
+                unitsCmd.Parameters.AddWithValue("@id", id);
+                using var unitsReader = await unitsCmd.ExecuteReaderAsync();
+                while (await unitsReader.ReadAsync())
+                {
+                    room.RoomNumbers.Add(unitsReader.GetString("RoomNumber"));
                 }
             }
 
@@ -411,7 +667,12 @@ namespace SriSakthiLodge_API.Services
             cmd.Parameters.AddWithValue("p_RoomNumbersJson", JsonSerializer.Serialize(req.RoomNumbers));
 
             var result = await cmd.ExecuteScalarAsync();
-            return result != null && int.TryParse(result.ToString(), out int id) ? id : null;
+            if (result != null && int.TryParse(result.ToString(), out int id))
+            {
+                await SyncRoomUnitsAsync(conn, id, req.RoomNumbers, req.TotalUnits);
+                return id;
+            }
+            return null;
         }
 
         public async Task<bool> UpdateAsync(int id, UpdateRoomRequest req, int userId)
@@ -438,6 +699,9 @@ namespace SriSakthiLodge_API.Services
             cmd.Parameters.AddWithValue("p_RoomNumbersJson", JsonSerializer.Serialize(req.RoomNumbers));
 
             await cmd.ExecuteNonQueryAsync();
+
+            // Directly sync RoomUnits in C#
+            await SyncRoomUnitsAsync(conn, id, req.RoomNumbers, req.TotalUnits);
             return true;
         }
 
@@ -523,21 +787,49 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_BlockedDates_Get", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_RoomId", roomId);
-
-            using var r = await cmd.ExecuteReaderAsync();
-            while (await r.ReadAsync())
+            try
             {
-                list.Add(new BlockedDate
+                using var cmd = new MySqlCommand("sp_BlockedDates_Get", conn) { CommandType = CommandType.StoredProcedure };
+                cmd.Parameters.AddWithValue("p_RoomId", roomId);
+
+                using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
                 {
-                    Id = r.GetInt32("Id"),
-                    RoomId = r.GetInt32("RoomId"),
-                    RoomNumber = r.IsDBNull("RoomNumber") ? null : r.GetString("RoomNumber"),
-                    From = r.GetDateTime("FromDate").ToString("yyyy-MM-dd"),
-                    To = r.GetDateTime("ToDate").ToString("yyyy-MM-dd"),
-                    Reason = r.IsDBNull("Reason") ? null : r.GetString("Reason")
-                });
+                    list.Add(new BlockedDate
+                    {
+                        Id = r.GetInt32("Id"),
+                        RoomId = r.GetInt32("RoomId"),
+                        RoomNumber = r.IsDBNull("RoomNumber") ? null : r.GetString("RoomNumber"),
+                        From = r.GetDateTime("FromDate").ToString("yyyy-MM-dd"),
+                        To = r.GetDateTime("ToDate").ToString("yyyy-MM-dd"),
+                        Reason = r.IsDBNull("Reason") ? null : r.GetString("Reason")
+                    });
+                }
+                return list;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "sp_BlockedDates_Get stored proc error, falling back to direct SELECT");
+            }
+
+            // Fallback direct SELECT
+            using (var directCmd = new MySqlCommand(
+                "SELECT Id, RoomId, RoomNumber, FromDate, ToDate, Reason FROM BlockedDates WHERE RoomId = @roomId ORDER BY FromDate ASC", conn))
+            {
+                directCmd.Parameters.AddWithValue("@roomId", roomId);
+                using var r = await directCmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
+                {
+                    list.Add(new BlockedDate
+                    {
+                        Id = r.GetInt32("Id"),
+                        RoomId = r.GetInt32("RoomId"),
+                        RoomNumber = r.IsDBNull("RoomNumber") ? null : r.GetString("RoomNumber"),
+                        From = r.GetDateTime("FromDate").ToString("yyyy-MM-dd"),
+                        To = r.GetDateTime("ToDate").ToString("yyyy-MM-dd"),
+                        Reason = r.IsDBNull("Reason") ? null : r.GetString("Reason")
+                    });
+                }
             }
             return list;
         }
@@ -547,15 +839,38 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_BlockedDates_Add", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_RoomId", roomId);
-            cmd.Parameters.AddWithValue("p_FromDate", req.From);
-            cmd.Parameters.AddWithValue("p_ToDate", req.To);
-            cmd.Parameters.AddWithValue("p_Reason", (object?)req.Reason ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("p_RoomNumber", (object?)req.RoomNumber ?? DBNull.Value);
+            try
+            {
+                using var cmd = new MySqlCommand("sp_BlockedDates_Add", conn) { CommandType = CommandType.StoredProcedure };
+                cmd.Parameters.AddWithValue("p_RoomId", roomId);
+                cmd.Parameters.AddWithValue("p_FromDate", req.From);
+                cmd.Parameters.AddWithValue("p_ToDate", req.To);
+                cmd.Parameters.AddWithValue("p_Reason", (object?)req.Reason ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("p_RoomNumber", (object?)req.RoomNumber ?? DBNull.Value);
 
-            var res = await cmd.ExecuteScalarAsync();
-            return res != null && int.TryParse(res.ToString(), out int id) ? id : null;
+                var res = await cmd.ExecuteScalarAsync();
+                if (res != null && int.TryParse(res.ToString(), out int id)) return id;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "sp_BlockedDates_Add stored proc failed, attempting direct INSERT");
+            }
+
+            // Fallback direct SQL insert in case stored proc is outdated or throws parameter mismatch
+            using (var directCmd = new MySqlCommand(@"
+                INSERT INTO BlockedDates (RoomId, RoomNumber, FromDate, ToDate, Reason)
+                VALUES (@roomId, NULLIF(TRIM(@roomNum), ''), @fromDate, @toDate, @reason);
+                SELECT LAST_INSERT_ID();", conn))
+            {
+                directCmd.Parameters.AddWithValue("@roomId", roomId);
+                directCmd.Parameters.AddWithValue("@roomNum", (object?)req.RoomNumber ?? DBNull.Value);
+                directCmd.Parameters.AddWithValue("@fromDate", req.From);
+                directCmd.Parameters.AddWithValue("@toDate", req.To);
+                directCmd.Parameters.AddWithValue("@reason", (object?)req.Reason ?? DBNull.Value);
+
+                var directRes = await directCmd.ExecuteScalarAsync();
+                return directRes != null && int.TryParse(directRes.ToString(), out int id2) ? id2 : null;
+            }
         }
 
         public async Task<bool> RemoveBlockedDateAsync(int blockId)
@@ -563,9 +878,21 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_BlockedDates_Remove", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_BlockId", blockId);
-            await cmd.ExecuteNonQueryAsync();
+            try
+            {
+                using var cmd = new MySqlCommand("sp_BlockedDates_Remove", conn) { CommandType = CommandType.StoredProcedure };
+                cmd.Parameters.AddWithValue("p_BlockId", blockId);
+                await cmd.ExecuteNonQueryAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "sp_BlockedDates_Remove stored proc failed, attempting direct DELETE");
+            }
+
+            using var delCmd = new MySqlCommand("DELETE FROM BlockedDates WHERE Id = @id", conn);
+            delCmd.Parameters.AddWithValue("@id", blockId);
+            await delCmd.ExecuteNonQueryAsync();
             return true;
         }
 
@@ -654,4 +981,3 @@ namespace SriSakthiLodge_API.Services
         }
     }
 }
-
