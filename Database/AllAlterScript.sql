@@ -771,6 +771,65 @@ END$$
 
 DELIMITER ;
 
+-- 2026-11-30: Enhanced sp_Bookings_Lookup to support lookup by UTR, Booking Reference and normalized phone
+DROP PROCEDURE IF EXISTS sp_Bookings_Lookup;
+DELIMITER $$
+CREATE PROCEDURE sp_Bookings_Lookup(IN p_Reference VARCHAR(100), IN p_Phone VARCHAR(50))
+BEGIN
+    DECLARE v_Id INT;
+    DECLARE v_CleanPhone VARCHAR(20);
+    SET v_CleanPhone = RIGHT(REGEXP_REPLACE(IFNULL(p_Phone, ''), '[^0-9]', ''), 10);
 
+    -- Find matching booking Id by reference (booking ref, UTR in payments or notes) and/or phone
+    SELECT b.Id INTO v_Id
+    FROM Bookings b
+    INNER JOIN Guests g ON g.Id = b.GuestId
+    LEFT JOIN Payments p ON p.BookingId = b.Id
+    WHERE (
+        LOWER(b.Reference) = LOWER(p_Reference)
+        OR LOWER(b.Reference) LIKE CONCAT('%', LOWER(p_Reference), '%')
+        OR (p.Reference IS NOT NULL AND (LOWER(p.Reference) = LOWER(p_Reference) OR LOWER(p.Reference) LIKE CONCAT('%', LOWER(p_Reference), '%')))
+        OR (b.Notes IS NOT NULL AND LOWER(b.Notes) LIKE CONCAT('%', LOWER(p_Reference), '%'))
+    )
+    AND (
+        p_Phone IS NULL OR p_Phone = ''
+        OR g.Phone = p_Phone
+        OR (v_CleanPhone != '' AND RIGHT(REGEXP_REPLACE(g.Phone, '[^0-9]', ''), 10) = v_CleanPhone)
+    )
+    ORDER BY b.Id DESC
+    LIMIT 1;
 
+    -- Fallback by exact reference or UTR
+    IF v_Id IS NULL AND p_Reference IS NOT NULL AND TRIM(p_Reference) != '' THEN
+        SELECT b.Id INTO v_Id
+        FROM Bookings b
+        LEFT JOIN Payments p ON p.BookingId = b.Id
+        WHERE LOWER(b.Reference) = LOWER(p_Reference)
+           OR (p.Reference IS NOT NULL AND LOWER(p.Reference) = LOWER(p_Reference))
+           OR (b.Notes IS NOT NULL AND LOWER(b.Notes) LIKE CONCAT('%', LOWER(p_Reference), '%'))
+        ORDER BY b.Id DESC
+        LIMIT 1;
+    END IF;
+
+    IF v_Id IS NOT NULL THEN
+        SELECT b.Id, b.Reference, b.Status, b.PaymentStatus, b.Source, b.RoomId, r.NameEn AS RoomName,
+               b.RoomNumber, b.CheckIn, b.CheckOut, b.Nights, b.Adults, b.Children, b.RoomsCount,
+               b.TotalAmount, b.AmountPaid, (b.TotalAmount - b.AmountPaid) AS BalanceAmount,
+               b.Currency, b.Notes, b.CreatedAt,
+               g.Id AS GuestId, g.Name AS GuestName, g.Phone AS GuestPhone, g.Email AS GuestEmail,
+               g.IdType AS GuestIdType, g.Notes AS GuestNotes
+        FROM Bookings b
+        INNER JOIN Rooms r ON r.Id = b.RoomId
+        INNER JOIN Guests g ON g.Id = b.GuestId
+        WHERE b.Id = v_Id;
+
+        SELECT Id, Method, Amount, Status, Reference, COALESCE(PaidAt, CreatedAt) AS PaidAt 
+        FROM Payments WHERE BookingId = v_Id;
+
+        SELECT Status, ChangedAt, ChangedBy 
+        FROM BookingStatusHistory WHERE BookingId = v_Id 
+        ORDER BY ChangedAt ASC;
+    END IF;
+END$$
+DELIMITER ;
 

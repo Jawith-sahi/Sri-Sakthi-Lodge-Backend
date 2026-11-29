@@ -136,14 +136,114 @@ namespace SriSakthiLodge_API.Services
 
         public async Task<Booking?> LookupAsync(LookupBookingRequest req)
         {
+            var rawRef = req.Reference?.Trim() ?? "";
+            var rawPhone = req.Phone?.Trim() ?? "";
+
+            if (string.IsNullOrWhiteSpace(rawRef) && string.IsNullOrWhiteSpace(rawPhone))
+            {
+                return null;
+            }
+
+            var phoneDigits = new string(rawPhone.Where(char.IsDigit).ToArray());
+            var phoneLast10 = phoneDigits.Length >= 10 ? phoneDigits.Substring(phoneDigits.Length - 10) : phoneDigits;
+
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_Bookings_Lookup", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Reference", req.Reference);
-            cmd.Parameters.AddWithValue("p_Phone", req.Phone);
+            int? foundId = null;
 
-            using var r = await cmd.ExecuteReaderAsync();
+            // 1. Primary search: Match by reference (Booking Ref, UTR in Payments, UTR in Notes, IdempotencyKey) AND phone (exact or last 10 digits)
+            using (var cmd = new MySqlCommand(@"
+                SELECT b.Id
+                FROM Bookings b
+                INNER JOIN Guests g ON g.Id = b.GuestId
+                LEFT JOIN Payments p ON p.BookingId = b.Id
+                WHERE (
+                    LOWER(b.Reference) = LOWER(@rawRef)
+                    OR LOWER(b.Reference) LIKE CONCAT('%', LOWER(@rawRef), '%')
+                    OR (p.Reference IS NOT NULL AND (LOWER(p.Reference) = LOWER(@rawRef) OR LOWER(p.Reference) LIKE CONCAT('%', LOWER(@rawRef), '%')))
+                    OR (b.Notes IS NOT NULL AND LOWER(b.Notes) LIKE CONCAT('%', LOWER(@rawRef), '%'))
+                    OR (b.IdempotencyKey IS NOT NULL AND LOWER(b.IdempotencyKey) = LOWER(@rawRef))
+                )
+                AND (
+                    @rawPhone = ''
+                    OR g.Phone = @rawPhone
+                    OR (@phoneLast10 != '' AND (
+                        RIGHT(REGEXP_REPLACE(g.Phone, '[^0-9]', ''), 10) = @phoneLast10
+                        OR g.Phone LIKE CONCAT('%', @phoneLast10)
+                    ))
+                )
+                ORDER BY b.Id DESC
+                LIMIT 1;", conn))
+            {
+                cmd.Parameters.AddWithValue("@rawRef", rawRef);
+                cmd.Parameters.AddWithValue("@rawPhone", rawPhone);
+                cmd.Parameters.AddWithValue("@phoneLast10", phoneLast10);
+
+                var obj = await cmd.ExecuteScalarAsync();
+                if (obj != null && obj != DBNull.Value)
+                {
+                    foundId = Convert.ToInt32(obj);
+                }
+            }
+
+            // 2. Secondary fallback: If user entered exact booking reference or UPI UTR reference
+            if (!foundId.HasValue && !string.IsNullOrWhiteSpace(rawRef))
+            {
+                using var cmd2 = new MySqlCommand(@"
+                    SELECT b.Id
+                    FROM Bookings b
+                    LEFT JOIN Payments p ON p.BookingId = b.Id
+                    WHERE (
+                        LOWER(b.Reference) = LOWER(@rawRef)
+                        OR (p.Reference IS NOT NULL AND LOWER(p.Reference) = LOWER(@rawRef))
+                        OR (b.Notes IS NOT NULL AND LOWER(b.Notes) LIKE CONCAT('%', LOWER(@rawRef), '%'))
+                    )
+                    ORDER BY b.Id DESC
+                    LIMIT 1;", conn);
+                cmd2.Parameters.AddWithValue("@rawRef", rawRef);
+
+                var obj2 = await cmd2.ExecuteScalarAsync();
+                if (obj2 != null && obj2 != DBNull.Value)
+                {
+                    foundId = Convert.ToInt32(obj2);
+                }
+            }
+
+            // 3. Third fallback: If user entered phone number and reference was slightly off
+            if (!foundId.HasValue && !string.IsNullOrWhiteSpace(phoneLast10))
+            {
+                using var cmd3 = new MySqlCommand(@"
+                    SELECT b.Id
+                    FROM Bookings b
+                    INNER JOIN Guests g ON g.Id = b.GuestId
+                    WHERE (
+                        g.Phone = @rawPhone
+                        OR RIGHT(REGEXP_REPLACE(g.Phone, '[^0-9]', ''), 10) = @phoneLast10
+                        OR g.Phone LIKE CONCAT('%', @phoneLast10)
+                    )
+                    ORDER BY b.Id DESC
+                    LIMIT 1;", conn);
+                cmd3.Parameters.AddWithValue("@rawPhone", rawPhone);
+                cmd3.Parameters.AddWithValue("@phoneLast10", phoneLast10);
+
+                var obj3 = await cmd3.ExecuteScalarAsync();
+                if (obj3 != null && obj3 != DBNull.Value)
+                {
+                    foundId = Convert.ToInt32(obj3);
+                }
+            }
+
+            if (!foundId.HasValue)
+            {
+                return null;
+            }
+
+            // Load full booking with details, payments, and history
+            using var getCmd = new MySqlCommand("sp_Bookings_GetById_Admin", conn) { CommandType = CommandType.StoredProcedure };
+            getCmd.Parameters.AddWithValue("p_Id", foundId.Value);
+
+            using var r = await getCmd.ExecuteReaderAsync();
             return await ReadFullBooking(r);
         }
 
