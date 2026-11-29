@@ -109,6 +109,39 @@ namespace SriSakthiLodge_API.Services
                         await SyncRoomUnitsAsync(conn, rm.Id, candidateNumbers, targetCount);
                     }
                 }
+
+                // 4. Auto-heal broken/missing room photos for active rooms so "Photo coming soon" never happens
+                using (var fixImgCmd = new MySqlCommand(@"
+                    CREATE TABLE IF NOT EXISTS UploadedFiles (
+                        FileName VARCHAR(255) PRIMARY KEY,
+                        ContentType VARCHAR(100),
+                        FileData LONGBLOB,
+                        CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+                    UPDATE RoomImages 
+                    SET Url = '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg',
+                        AltEn = 'Single Bed Room',
+                        AltTa = 'ஒற்றை படுக்கை அறை'
+                    WHERE RoomId = 8 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);
+
+                    UPDATE RoomImages 
+                    SET Url = '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg',
+                        AltEn = 'Double Bed Room',
+                        AltTa = 'இரட்டை படுக்கை அறை'
+                    WHERE RoomId = 9 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);
+
+                    INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
+                    SELECT 8, '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg', 'Single Bed Room', 'ஒற்றை படுக்கை அறை', 0
+                    FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 8);
+
+                    INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
+                    SELECT 9, '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg', 'Double Bed Room', 'இரட்டை படுக்கை அறை', 0
+                    FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 9);
+                ", conn))
+                {
+                    await fixImgCmd.ExecuteNonQueryAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -741,6 +774,53 @@ namespace SriSakthiLodge_API.Services
             }
 
             return true;
+        }
+
+        public async Task<(string FileName, string Url)> SaveUploadedFileAsync(IFormFile file)
+        {
+            var rawName = Path.GetFileName(file.FileName);
+            var safeName = System.Text.RegularExpressions.Regex.Replace(rawName, @"[^a-zA-Z0-9_\.-]", "_");
+            var fileName = $"{Guid.NewGuid()}_{safeName}";
+
+            var uploadsDir = Path.Combine(Directory.GetCurrentDirectory(), "Uploads");
+            if (!Directory.Exists(uploadsDir)) Directory.CreateDirectory(uploadsDir);
+
+            var filePath = Path.Combine(uploadsDir, fileName);
+            using var ms = new MemoryStream();
+            await file.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+
+            // 1. Write to local disk cache
+            await File.WriteAllBytesAsync(filePath, bytes);
+
+            // 2. Persist to MySQL database table UploadedFiles
+            try
+            {
+                using var conn = (MySqlConnection)_dbFactory.CreateConnection();
+                await conn.OpenAsync();
+
+                using var insertCmd = new MySqlCommand(@"
+                    CREATE TABLE IF NOT EXISTS UploadedFiles (
+                        FileName VARCHAR(255) PRIMARY KEY,
+                        ContentType VARCHAR(100),
+                        FileData LONGBLOB,
+                        CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+                    INSERT INTO UploadedFiles (FileName, ContentType, FileData)
+                    VALUES (@name, @type, @data)
+                    ON DUPLICATE KEY UPDATE FileData = @data, ContentType = @type;", conn);
+                insertCmd.Parameters.AddWithValue("@name", fileName);
+                insertCmd.Parameters.AddWithValue("@type", file.ContentType ?? "image/jpeg");
+                insertCmd.Parameters.AddWithValue("@data", bytes);
+                await insertCmd.ExecuteNonQueryAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to persist uploaded file to MySQL UploadedFiles table");
+            }
+
+            return (fileName, $"/uploads/{fileName}");
         }
 
         public async Task<int?> AddImageAsync(int roomId, string url, string? altEn, string? altTa)

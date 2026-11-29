@@ -111,33 +111,13 @@ namespace SriSakthiLodge_API.Controllers
         {
             if (file == null || file.Length == 0) throw new BadRequestException("File is empty.");
 
-            var uploadsDir = Path.Combine(Directory.GetCurrentDirectory(), "Uploads");
-            if (!Directory.Exists(uploadsDir)) Directory.CreateDirectory(uploadsDir);
-
-            var fileName = $"{Guid.NewGuid()}_{Path.GetFileName(file.FileName)}";
-            var filePath = Path.Combine(uploadsDir, fileName);
-
-            using (var stream = new FileStream(filePath, FileMode.Create))
+            var (fileName, url) = await _roomService.SaveUploadedFileAsync(file);
+            var imageId = await _roomService.AddImageAsync(id, url, altEn, altTa);
+            if (imageId == null)
             {
-                await file.CopyToAsync(stream);
+                throw new BadRequestException("Failed to save room image record.");
             }
-
-            try
-            {
-                var url = $"/uploads/{fileName}";
-                var imageId = await _roomService.AddImageAsync(id, url, altEn, altTa);
-                if (imageId == null)
-                {
-                    if (System.IO.File.Exists(filePath)) System.IO.File.Delete(filePath);
-                    throw new BadRequestException("Failed to save room image record.");
-                }
-                return Ok(new { id = imageId, url });
-            }
-            catch
-            {
-                if (System.IO.File.Exists(filePath)) System.IO.File.Delete(filePath);
-                throw;
-            }
+            return Ok(new { id = imageId, url });
         }
 
         [Authorize(Roles = "owner,staff")]
