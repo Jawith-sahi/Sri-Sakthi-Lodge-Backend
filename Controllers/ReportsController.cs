@@ -18,16 +18,16 @@ namespace SriSakthiLodge_API.Controllers
             _bookingService = bookingService;
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("dashboard-summary")]
         public async Task<IActionResult> GetDashboardSummary() => Ok(await _reportService.GetDashboardSummaryAsync());
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("daily")]
         public async Task<IActionResult> GetDaily([FromQuery] string? from, [FromQuery] string? to, [FromQuery] string? date) =>
             Ok(await _reportService.GetDailyAsync(date ?? from ?? DateTime.UtcNow.ToString("yyyy-MM-dd")));
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("monthly")]
         public async Task<IActionResult> GetMonthly([FromQuery] int? year, [FromQuery] int? month, [FromQuery] string? from, [FromQuery] string? to)
         {
@@ -36,12 +36,12 @@ namespace SriSakthiLodge_API.Controllers
             return Ok(await _reportService.GetMonthlyAsync(y, m));
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("occupancy")]
         public async Task<IActionResult> GetOccupancy([FromQuery] string? from = null, [FromQuery] string? to = null) =>
             Ok(await _reportService.GetOccupancyAsync(from ?? DateTime.UtcNow.AddDays(-30).ToString("yyyy-MM-dd"), to ?? DateTime.UtcNow.ToString("yyyy-MM-dd")));
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("enquiries")]
         public async Task<IActionResult> GetEnquiries([FromQuery] string? from, [FromQuery] string? to) =>
             Ok(new { message = "Enquiry stats summary", from, to });

@@ -20,11 +20,11 @@ namespace SriSakthiLodge_API.Controllers
         [HttpGet("content")]
         public async Task<IActionResult> GetPublicContent() => Content(await _contentService.GetPublicAsync(), "application/json");
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("admin/content")]
         public async Task<IActionResult> GetAdminContent() => Content(await _contentService.GetAdminAsync(), "application/json");
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPut("admin/content")]
         public async Task<IActionResult> UpdateContent([FromBody] System.Text.Json.JsonElement body)
         {
@@ -56,7 +56,7 @@ namespace SriSakthiLodge_API.Controllers
             return await _contentService.UpdateAsync(req, username) ? NoContent() : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPost("admin/content/publish")]
         public async Task<IActionResult> PublishContent()
         {

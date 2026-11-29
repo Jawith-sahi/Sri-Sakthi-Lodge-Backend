@@ -71,7 +71,7 @@ namespace SriSakthiLodge_API.Controllers
             return room != null ? Ok(room) : NotFound();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPost("admin/rooms")]
         public async Task<IActionResult> CreateRoom([FromBody] CreateRoomRequest req)
         {
@@ -80,7 +80,7 @@ namespace SriSakthiLodge_API.Controllers
             return id != null ? Created($"/api/v1/admin/rooms/{id}", new { id }) : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPut("admin/rooms/{id}")]
         public async Task<IActionResult> UpdateRoom(int id, [FromBody] UpdateRoomRequest req)
         {
@@ -88,7 +88,7 @@ namespace SriSakthiLodge_API.Controllers
             return await _roomService.UpdateAsync(id, req, userId) ? NoContent() : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPatch("admin/rooms/{id}/active")]
         public async Task<IActionResult> SetActive(int id, [FromBody] SetActiveRequest req)
         {
@@ -96,7 +96,7 @@ namespace SriSakthiLodge_API.Controllers
             return await _roomService.SetActiveAsync(id, req.IsActive, userId) ? NoContent() : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpDelete("admin/rooms/{id}")]
         public async Task<IActionResult> DeleteRoom(int id)
         {

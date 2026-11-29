@@ -42,13 +42,14 @@ namespace SriSakthiLodge_API.Services
         public async Task<int?> CreateAsync(CreateStaffRequest req, int createdByUserId)
         {
             var passwordHash = _passwordHasher.HashPassword(new object(), req.Password);
+            var role = string.IsNullOrWhiteSpace(req.Role) ? "owner" : req.Role;
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
             using var cmd = new MySqlCommand("sp_Staff_Create", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Username", req.Username);
+            cmd.Parameters.AddWithValue("p_Username", req.Username.Trim().ToLowerInvariant());
             cmd.Parameters.AddWithValue("p_PasswordHash", passwordHash);
-            cmd.Parameters.AddWithValue("p_Name", req.Name);
-            cmd.Parameters.AddWithValue("p_Role", req.Role);
+            cmd.Parameters.AddWithValue("p_Name", req.Name.Trim());
+            cmd.Parameters.AddWithValue("p_Role", role);
             var res = await cmd.ExecuteScalarAsync();
             return res != null && int.TryParse(res.ToString(), out int id) ? id : null;
         }
@@ -57,11 +58,61 @@ namespace SriSakthiLodge_API.Services
         {
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
-            using var cmd = new MySqlCommand("sp_Staff_Update", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Id", id);
-            cmd.Parameters.AddWithValue("p_Name", req.Name);
-            cmd.Parameters.AddWithValue("p_Role", req.Role);
-            cmd.Parameters.AddWithValue("p_IsActive", req.IsActive);
+
+            var setClauses = new List<string>();
+            using var cmd = new MySqlCommand();
+            cmd.Connection = conn;
+            cmd.Parameters.AddWithValue("@Id", id);
+
+            if (!string.IsNullOrWhiteSpace(req.Name))
+            {
+                setClauses.Add("Name = @Name");
+                cmd.Parameters.AddWithValue("@Name", req.Name.Trim());
+            }
+            if (!string.IsNullOrWhiteSpace(req.Username))
+            {
+                setClauses.Add("Username = @Username");
+                cmd.Parameters.AddWithValue("@Username", req.Username.Trim().ToLowerInvariant());
+            }
+            if (!string.IsNullOrWhiteSpace(req.Password))
+            {
+                var passwordHash = _passwordHasher.HashPassword(new object(), req.Password);
+                setClauses.Add("PasswordHash = @PasswordHash");
+                cmd.Parameters.AddWithValue("@PasswordHash", passwordHash);
+            }
+            if (req.IsActive.HasValue)
+            {
+                setClauses.Add("IsActive = @IsActive");
+                cmd.Parameters.AddWithValue("@IsActive", req.IsActive.Value ? 1 : 0);
+            }
+            if (!string.IsNullOrWhiteSpace(req.Role))
+            {
+                setClauses.Add("Role = @Role");
+                cmd.Parameters.AddWithValue("@Role", req.Role.Trim().ToLowerInvariant());
+            }
+
+            if (setClauses.Count == 0) return true;
+
+            setClauses.Add("UpdatedAt = NOW()");
+            cmd.CommandText = $"UPDATE Users SET {string.Join(", ", setClauses)} WHERE Id = @Id";
+
+            return await cmd.ExecuteNonQueryAsync() > 0;
+        }
+
+        public async Task<bool> DeleteAsync(int id, int currentUserId)
+        {
+            if (id == currentUserId) return false;
+            using var conn = (MySqlConnection)_dbFactory.CreateConnection();
+            await conn.OpenAsync();
+
+            using (var cmdToken = new MySqlCommand("DELETE FROM RefreshTokens WHERE UserId = @UserId", conn))
+            {
+                cmdToken.Parameters.AddWithValue("@UserId", id);
+                await cmdToken.ExecuteNonQueryAsync();
+            }
+
+            using var cmd = new MySqlCommand("DELETE FROM Users WHERE Id = @Id", conn);
+            cmd.Parameters.AddWithValue("@Id", id);
             return await cmd.ExecuteNonQueryAsync() > 0;
         }
     }

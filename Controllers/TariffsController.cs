@@ -16,7 +16,7 @@ namespace SriSakthiLodge_API.Controllers
             _tariffService = tariffService;
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpGet("admin/tariffs")]
         public async Task<IActionResult> GetTariffs(
             [FromQuery] int page = 1,
@@ -26,7 +26,7 @@ namespace SriSakthiLodge_API.Controllers
             [FromQuery] string? dir = null) =>
             Ok(await _tariffService.GetAllPagedAsync(page, pageSize, search, sort, dir));
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPost("admin/tariffs")]
         public async Task<IActionResult> CreateTariff([FromBody] CreateTariffRequest req)
         {
@@ -34,12 +34,12 @@ namespace SriSakthiLodge_API.Controllers
             return id != null ? Ok(new { id }) : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpPut("admin/tariffs/{id}")]
         public async Task<IActionResult> UpdateTariff(int id, [FromBody] UpdateTariffRequest req) =>
             await _tariffService.UpdateAsync(id, req) ? NoContent() : BadRequest();
 
-        [Authorize(Roles = "owner")]
+        [Authorize(Roles = "owner,staff")]
         [HttpDelete("admin/tariffs/{id}")]
         public async Task<IActionResult> DeleteTariff(int id) =>
             await _tariffService.DeleteAsync(id) ? NoContent() : BadRequest();

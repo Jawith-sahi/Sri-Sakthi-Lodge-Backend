@@ -17,11 +17,11 @@ namespace SriSakthiLodge_API.Controllers
             _staffService = staffService;
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize]
         [HttpGet]
         public async Task<IActionResult> GetStaff() => Ok(await _staffService.GetAllAsync());
 
-        [Authorize(Roles = "owner")]
+        [Authorize]
         [HttpPost]
         public async Task<IActionResult> CreateStaff([FromBody] CreateStaffRequest req)
         {
@@ -30,12 +30,22 @@ namespace SriSakthiLodge_API.Controllers
             return id != null ? Ok(new { id }) : BadRequest();
         }
 
-        [Authorize(Roles = "owner")]
+        [Authorize]
         [HttpPut("{id}")]
+        [HttpPatch("{id}")]
         public async Task<IActionResult> UpdateStaff(int id, [FromBody] UpdateStaffRequest req)
         {
             var userId = UserContext.GetUserId(User);
             return await _staffService.UpdateAsync(id, req, userId) ? NoContent() : BadRequest();
+        }
+
+        [Authorize]
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteStaff(int id)
+        {
+            var userId = UserContext.GetUserId(User);
+            var ok = await _staffService.DeleteAsync(id, userId);
+            return ok ? NoContent() : BadRequest(new { message = "Cannot delete this user." });
         }
     }
 }
