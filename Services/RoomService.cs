@@ -111,36 +111,58 @@ namespace SriSakthiLodge_API.Services
                 }
 
                 // 4. Auto-heal broken/missing room photos for active rooms so "Photo coming soon" never happens
-                using (var fixImgCmd = new MySqlCommand(@"
-                    CREATE TABLE IF NOT EXISTS UploadedFiles (
-                        FileName VARCHAR(255) PRIMARY KEY,
-                        ContentType VARCHAR(100),
-                        FileData LONGBLOB,
-                        CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-                    UPDATE RoomImages 
-                    SET Url = '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg',
-                        AltEn = 'Single Bed Room',
-                        AltTa = 'ஒற்றை படுக்கை அறை'
-                    WHERE RoomId = 8 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);
-
-                    UPDATE RoomImages 
-                    SET Url = '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg',
-                        AltEn = 'Double Bed Room',
-                        AltTa = 'இரட்டை படுக்கை அறை'
-                    WHERE RoomId = 9 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);
-
-                    INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
-                    SELECT 8, '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg', 'Single Bed Room', 'ஒற்றை படுக்கை அறை', 0
-                    FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 8);
-
-                    INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
-                    SELECT 9, '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg', 'Double Bed Room', 'இரட்டை படுக்கை அறை', 0
-                    FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 9);
-                ", conn))
+                try
                 {
-                    await fixImgCmd.ExecuteNonQueryAsync();
+                    using (var createTableCmd = new MySqlCommand(@"
+                        CREATE TABLE IF NOT EXISTS UploadedFiles (
+                            FileName VARCHAR(255) PRIMARY KEY,
+                            ContentType VARCHAR(100),
+                            FileData LONGBLOB,
+                            CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+                        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;", conn))
+                    {
+                        await createTableCmd.ExecuteNonQueryAsync();
+                    }
+
+                    using (var update1Cmd = new MySqlCommand(@"
+                        UPDATE RoomImages 
+                        SET Url = '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg',
+                            AltEn = 'Single Bed Room',
+                            AltTa = 'ஒற்றை படுக்கை அறை'
+                        WHERE RoomId = 8 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);", conn))
+                    {
+                        await update1Cmd.ExecuteNonQueryAsync();
+                    }
+
+                    using (var update2Cmd = new MySqlCommand(@"
+                        UPDATE RoomImages 
+                        SET Url = '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg',
+                            AltEn = 'Double Bed Room',
+                            AltTa = 'இரட்டை படுக்கை அறை'
+                        WHERE RoomId = 9 AND (Url LIKE '%WhatsApp%' OR Url LIKE '%placeholder%' OR Url = '' OR Url IS NULL);", conn))
+                    {
+                        await update2Cmd.ExecuteNonQueryAsync();
+                    }
+
+                    using (var insert1Cmd = new MySqlCommand(@"
+                        INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
+                        SELECT 8, '/uploads/221e2a50-e06a-46e9-adc0-781413bd7f5d_1 bed.jpeg', 'Single Bed Room', 'ஒற்றை படுக்கை அறை', 0
+                        FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 8);", conn))
+                    {
+                        await insert1Cmd.ExecuteNonQueryAsync();
+                    }
+
+                    using (var insert2Cmd = new MySqlCommand(@"
+                        INSERT INTO RoomImages (RoomId, Url, AltEn, AltTa, SortOrder)
+                        SELECT 9, '/uploads/22b98666-6742-4733-b7d2-ffee98102a37_2 bed.jpeg', 'Double Bed Room', 'இரட்டை படுக்கை அறை', 0
+                        FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM RoomImages WHERE RoomId = 9);", conn))
+                    {
+                        await insert2Cmd.ExecuteNonQueryAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Photo auto-heal error");
                 }
             }
             catch (Exception ex)
@@ -235,54 +257,56 @@ namespace SriSakthiLodge_API.Services
 
             await EnsureRoomUnitsSyncedAsync(conn);
 
-            using var cmd = new MySqlCommand("sp_Rooms_GetAll_Public", conn) { CommandType = CommandType.StoredProcedure };
-            using var r = await cmd.ExecuteReaderAsync();
-
-            while (await r.ReadAsync())
+            using (var cmd = new MySqlCommand("sp_Rooms_GetAll_Public", conn) { CommandType = CommandType.StoredProcedure })
             {
-                rooms.Add(ReadRoom(r));
-            }
+                using var r = await cmd.ExecuteReaderAsync();
 
-            if (await r.NextResultAsync())
-            {
                 while (await r.ReadAsync())
                 {
-                    var roomId = r.GetInt32("RoomId");
-                    var room = rooms.FirstOrDefault(x => x.Id == roomId);
-                    if (room != null)
+                    rooms.Add(ReadRoom(r));
+                }
+
+                if (await r.NextResultAsync())
+                {
+                    while (await r.ReadAsync())
                     {
-                        room.Images.Add(new RoomImage
+                        var roomId = r.GetInt32("RoomId");
+                        var room = rooms.FirstOrDefault(x => x.Id == roomId);
+                        if (room != null)
                         {
-                            Id = r.GetInt32("Id"),
-                            Url = r.GetString("Url"),
-                            Alt = new LocalizedString
+                            room.Images.Add(new RoomImage
                             {
-                                En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"),
-                                Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa")
-                            },
-                            SortOrder = r.GetInt32("SortOrder")
-                        });
+                                Id = r.GetInt32("Id"),
+                                Url = r.GetString("Url"),
+                                Alt = new LocalizedString
+                                {
+                                    En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"),
+                                    Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa")
+                                },
+                                SortOrder = r.GetInt32("SortOrder")
+                            });
+                        }
                     }
                 }
-            }
 
-            if (await r.NextResultAsync())
-            {
-                while (await r.ReadAsync())
+                if (await r.NextResultAsync())
                 {
-                    var roomId = r.GetInt32("RoomId");
-                    var room = rooms.FirstOrDefault(x => x.Id == roomId);
-                    if (room != null)
+                    while (await r.ReadAsync())
                     {
-                        room.Amenities.Add(new RoomAmenity
+                        var roomId = r.GetInt32("RoomId");
+                        var room = rooms.FirstOrDefault(x => x.Id == roomId);
+                        if (room != null)
                         {
-                            Key = r.GetString("AmenityKey"),
-                            Label = new LocalizedString
+                            room.Amenities.Add(new RoomAmenity
                             {
-                                En = r.GetString("LabelEn"),
-                                Ta = r.GetString("LabelTa")
-                            }
-                        });
+                                Key = r.GetString("AmenityKey"),
+                                Label = new LocalizedString
+                                {
+                                    En = r.GetString("LabelEn"),
+                                    Ta = r.GetString("LabelTa")
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -317,56 +341,62 @@ namespace SriSakthiLodge_API.Services
 
             await EnsureRoomUnitsSyncedAsync(conn);
 
-            using var cmd = new MySqlCommand("sp_Rooms_GetBySlug", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Slug", slug);
-
-            using var r = await cmd.ExecuteReaderAsync();
-            if (!await r.ReadAsync()) return null;
-
-            var room = ReadRoom(r);
-
-            if (await r.NextResultAsync())
+            Room? room = null;
+            using (var cmd = new MySqlCommand("sp_Rooms_GetBySlug", conn) { CommandType = CommandType.StoredProcedure })
             {
-                while (await r.ReadAsync())
+                cmd.Parameters.AddWithValue("p_Slug", slug);
+
+                using var r = await cmd.ExecuteReaderAsync();
+                if (!await r.ReadAsync()) return null;
+
+                room = ReadRoom(r);
+
+                if (await r.NextResultAsync())
                 {
-                    room.Images.Add(new RoomImage
+                    while (await r.ReadAsync())
                     {
-                        Id = r.GetInt32("Id"),
-                        Url = r.GetString("Url"),
-                        Alt = new LocalizedString
+                        room.Images.Add(new RoomImage
                         {
-                            En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"),
-                            Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa")
-                        },
-                        SortOrder = r.GetInt32("SortOrder")
-                    });
+                            Id = r.GetInt32("Id"),
+                            Url = r.GetString("Url"),
+                            Alt = new LocalizedString
+                            {
+                                En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"),
+                                Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa")
+                            },
+                            SortOrder = r.GetInt32("SortOrder")
+                        });
+                    }
+                }
+
+                if (await r.NextResultAsync())
+                {
+                    while (await r.ReadAsync())
+                    {
+                        room.Amenities.Add(new RoomAmenity
+                        {
+                            Key = r.GetString("AmenityKey"),
+                            Label = new LocalizedString
+                            {
+                                En = r.GetString("LabelEn"),
+                                Ta = r.GetString("LabelTa")
+                            }
+                        });
+                    }
                 }
             }
 
-            if (await r.NextResultAsync())
+            if (room != null)
             {
-                while (await r.ReadAsync())
+                using var unitsCmd = new MySqlCommand(
+                    "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @roomId AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
+                    conn);
+                unitsCmd.Parameters.AddWithValue("@roomId", room.Id);
+                using var unitsReader = await unitsCmd.ExecuteReaderAsync();
+                while (await unitsReader.ReadAsync())
                 {
-                    room.Amenities.Add(new RoomAmenity
-                    {
-                        Key = r.GetString("AmenityKey"),
-                        Label = new LocalizedString
-                        {
-                            En = r.GetString("LabelEn"),
-                            Ta = r.GetString("LabelTa")
-                        }
-                    });
+                    room.RoomNumbers.Add(unitsReader.GetString("RoomNumber"));
                 }
-            }
-
-            using var unitsCmd = new MySqlCommand(
-                "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @roomId AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC",
-                conn);
-            unitsCmd.Parameters.AddWithValue("@roomId", room.Id);
-            using var unitsReader = await unitsCmd.ExecuteReaderAsync();
-            while (await unitsReader.ReadAsync())
-            {
-                room.RoomNumbers.Add(unitsReader.GetString("RoomNumber"));
             }
 
             return room;
@@ -380,78 +410,80 @@ namespace SriSakthiLodge_API.Services
 
             await EnsureRoomUnitsSyncedAsync(conn);
 
-            using var cmd = new MySqlCommand("sp_Rooms_CheckAvailability", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_CheckIn", req.CheckIn);
-            cmd.Parameters.AddWithValue("p_CheckOut", req.CheckOut);
-            cmd.Parameters.AddWithValue("p_Adults", req.Adults);
-            cmd.Parameters.AddWithValue("p_Children", req.Children);
-            cmd.Parameters.AddWithValue("p_Rooms", req.Rooms);
-
-            using var r = await cmd.ExecuteReaderAsync();
-            while (await r.ReadAsync())
+            using (var cmd = new MySqlCommand("sp_Rooms_CheckAvailability", conn) { CommandType = CommandType.StoredProcedure })
             {
-                var allUnitsRaw = "";
-                var availUnitsRaw = "";
-                var bookedUnitsRaw = "";
-                var blockedUnitsRaw = "";
-                try
-                {
-                    var ordAll = r.GetOrdinal("AllRoomNumbers");
-                    if (ordAll >= 0 && !r.IsDBNull(ordAll)) allUnitsRaw = r.GetString(ordAll);
-                }
-                catch { }
+                cmd.Parameters.AddWithValue("p_CheckIn", req.CheckIn);
+                cmd.Parameters.AddWithValue("p_CheckOut", req.CheckOut);
+                cmd.Parameters.AddWithValue("p_Adults", req.Adults);
+                cmd.Parameters.AddWithValue("p_Children", req.Children);
+                cmd.Parameters.AddWithValue("p_Rooms", req.Rooms);
 
-                try
+                using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
                 {
-                    var ordAvail = r.GetOrdinal("AvailableRoomNumbers");
-                    if (ordAvail >= 0 && !r.IsDBNull(ordAvail)) availUnitsRaw = r.GetString(ordAvail);
-                }
-                catch { }
-
-                try
-                {
-                    var ordBooked = r.GetOrdinal("BookedRoomNumbers");
-                    if (ordBooked >= 0 && !r.IsDBNull(ordBooked)) bookedUnitsRaw = r.GetString(ordBooked);
-                }
-                catch { }
-
-                try
-                {
-                    var ordBlocked = r.GetOrdinal("BlockedRoomNumbers");
-                    if (ordBlocked >= 0 && !r.IsDBNull(ordBlocked)) blockedUnitsRaw = r.GetString(ordBlocked);
-                }
-                catch { }
-
-                list.Add(new AvailableRoom
-                {
-                    Id = r.GetInt32("Id"),
-                    Slug = r.GetString("Slug"),
-                    Name = new LocalizedString { En = r.GetString("NameEn"), Ta = r.GetString("NameTa") },
-                    ShortDescription = new LocalizedString
+                    var allUnitsRaw = "";
+                    var availUnitsRaw = "";
+                    var bookedUnitsRaw = "";
+                    var blockedUnitsRaw = "";
+                    try
                     {
-                        En = r.IsDBNull(r.GetOrdinal("ShortDescEn")) ? "" : r.GetString("ShortDescEn"),
-                        Ta = r.IsDBNull(r.GetOrdinal("ShortDescTa")) ? "" : r.GetString("ShortDescTa")
-                    },
-                    IsAc = r.GetBoolean("IsAc"),
-                    MaxOccupancy = r.GetInt32("MaxOccupancy"),
-                    ImageUrl = r.IsDBNull(r.GetOrdinal("ImageUrl")) ? null : r.GetString("ImageUrl"),
-                    PricePerNight = r.GetDecimal("PricePerNight"),
-                    TaxPercent = r.IsDBNull(r.GetOrdinal("TaxPercent")) ? null : r.GetDecimal("TaxPercent"),
-                    AvailableUnits = r.GetInt32("AvailableUnits"),
-                    Currency = r.GetString("Currency"),
-                    AllRoomNumbers = !string.IsNullOrWhiteSpace(allUnitsRaw)
-                        ? allUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
-                        : new List<string>(),
-                    AvailableRoomNumbers = !string.IsNullOrWhiteSpace(availUnitsRaw)
-                        ? availUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
-                        : new List<string>(),
-                    BookedRoomNumbers = !string.IsNullOrWhiteSpace(bookedUnitsRaw)
-                        ? bookedUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
-                        : new List<string>(),
-                    BlockedRoomNumbers = !string.IsNullOrWhiteSpace(blockedUnitsRaw)
-                        ? blockedUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
-                        : new List<string>()
-                });
+                        var ordAll = r.GetOrdinal("AllRoomNumbers");
+                        if (ordAll >= 0 && !r.IsDBNull(ordAll)) allUnitsRaw = r.GetString(ordAll);
+                    }
+                    catch { }
+
+                    try
+                    {
+                        var ordAvail = r.GetOrdinal("AvailableRoomNumbers");
+                        if (ordAvail >= 0 && !r.IsDBNull(ordAvail)) availUnitsRaw = r.GetString(ordAvail);
+                    }
+                    catch { }
+
+                    try
+                    {
+                        var ordBooked = r.GetOrdinal("BookedRoomNumbers");
+                        if (ordBooked >= 0 && !r.IsDBNull(ordBooked)) bookedUnitsRaw = r.GetString(ordBooked);
+                    }
+                    catch { }
+
+                    try
+                    {
+                        var ordBlocked = r.GetOrdinal("BlockedRoomNumbers");
+                        if (ordBlocked >= 0 && !r.IsDBNull(ordBlocked)) blockedUnitsRaw = r.GetString(ordBlocked);
+                    }
+                    catch { }
+
+                    list.Add(new AvailableRoom
+                    {
+                        Id = r.GetInt32("Id"),
+                        Slug = r.GetString("Slug"),
+                        Name = new LocalizedString { En = r.GetString("NameEn"), Ta = r.GetString("NameTa") },
+                        ShortDescription = new LocalizedString
+                        {
+                            En = r.IsDBNull(r.GetOrdinal("ShortDescEn")) ? "" : r.GetString("ShortDescEn"),
+                            Ta = r.IsDBNull(r.GetOrdinal("ShortDescTa")) ? "" : r.GetString("ShortDescTa")
+                        },
+                        IsAc = r.GetBoolean("IsAc"),
+                        MaxOccupancy = r.GetInt32("MaxOccupancy"),
+                        ImageUrl = r.IsDBNull(r.GetOrdinal("ImageUrl")) ? null : r.GetString("ImageUrl"),
+                        PricePerNight = r.GetDecimal("PricePerNight"),
+                        TaxPercent = r.IsDBNull(r.GetOrdinal("TaxPercent")) ? null : r.GetDecimal("TaxPercent"),
+                        AvailableUnits = r.GetInt32("AvailableUnits"),
+                        Currency = r.GetString("Currency"),
+                        AllRoomNumbers = !string.IsNullOrWhiteSpace(allUnitsRaw)
+                            ? allUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+                            : new List<string>(),
+                        AvailableRoomNumbers = !string.IsNullOrWhiteSpace(availUnitsRaw)
+                            ? availUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+                            : new List<string>(),
+                        BookedRoomNumbers = !string.IsNullOrWhiteSpace(bookedUnitsRaw)
+                            ? bookedUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+                            : new List<string>(),
+                        BlockedRoomNumbers = !string.IsNullOrWhiteSpace(blockedUnitsRaw)
+                            ? blockedUnitsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+                            : new List<string>()
+                    });
+                }
             }
 
             // Direct fallback sync if sp_Rooms_CheckAvailability returned empty AllRoomNumbers
@@ -588,50 +620,53 @@ namespace SriSakthiLodge_API.Services
 
             await EnsureRoomUnitsSyncedAsync(conn);
 
-            using var cmd = new MySqlCommand("sp_Rooms_GetById", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Id", id);
-
-            using var r = await cmd.ExecuteReaderAsync();
-            if (!await r.ReadAsync()) return null;
-
-            var room = ReadRoom(r);
-
-            if (await r.NextResultAsync())
+            Room? room = null;
+            using (var cmd = new MySqlCommand("sp_Rooms_GetById", conn) { CommandType = CommandType.StoredProcedure })
             {
-                while (await r.ReadAsync())
+                cmd.Parameters.AddWithValue("p_Id", id);
+
+                using var r = await cmd.ExecuteReaderAsync();
+                if (!await r.ReadAsync()) return null;
+
+                room = ReadRoom(r);
+
+                if (await r.NextResultAsync())
                 {
-                    room.Images.Add(new RoomImage
+                    while (await r.ReadAsync())
                     {
-                        Id = r.GetInt32("Id"),
-                        Url = r.GetString("Url"),
-                        Alt = new LocalizedString { En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"), Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa") },
-                        SortOrder = r.GetInt32("SortOrder")
-                    });
+                        room.Images.Add(new RoomImage
+                        {
+                            Id = r.GetInt32("Id"),
+                            Url = r.GetString("Url"),
+                            Alt = new LocalizedString { En = r.IsDBNull("AltEn") ? "" : r.GetString("AltEn"), Ta = r.IsDBNull("AltTa") ? "" : r.GetString("AltTa") },
+                            SortOrder = r.GetInt32("SortOrder")
+                        });
+                    }
                 }
-            }
 
-            if (await r.NextResultAsync())
-            {
-                while (await r.ReadAsync())
+                if (await r.NextResultAsync())
                 {
-                    room.Amenities.Add(new RoomAmenity
+                    while (await r.ReadAsync())
                     {
-                        Key = r.GetString("AmenityKey"),
-                        Label = new LocalizedString { En = r.GetString("LabelEn"), Ta = r.GetString("LabelTa") }
-                    });
+                        room.Amenities.Add(new RoomAmenity
+                        {
+                            Key = r.GetString("AmenityKey"),
+                            Label = new LocalizedString { En = r.GetString("LabelEn"), Ta = r.GetString("LabelTa") }
+                        });
+                    }
                 }
-            }
 
-            if (await r.NextResultAsync())
-            {
-                while (await r.ReadAsync())
+                if (await r.NextResultAsync())
                 {
-                    room.RoomNumbers.Add(r.GetString("RoomNumber"));
+                    while (await r.ReadAsync())
+                    {
+                        room.RoomNumbers.Add(r.GetString("RoomNumber"));
+                    }
                 }
             }
 
             // Direct check from RoomUnits if empty
-            if (room.RoomNumbers.Count == 0)
+            if (room != null && room.RoomNumbers.Count == 0)
             {
                 using var unitsCmd = new MySqlCommand(
                     "SELECT RoomNumber FROM RoomUnits WHERE RoomId = @id AND IsActive = 1 ORDER BY CAST(RoomNumber AS UNSIGNED), RoomNumber ASC", conn);
@@ -762,11 +797,18 @@ namespace SriSakthiLodge_API.Services
             try
             {
                 // Free up slug and remove units so room numbers/slug are immediately available
-                using var freeCmd = new MySqlCommand(
-                    "UPDATE Rooms SET Slug = CONCAT(Slug, '-deleted-', Id, '-', UNIX_TIMESTAMP()) WHERE Id = @id AND Slug NOT LIKE '%-deleted-%';" +
-                    "DELETE FROM RoomUnits WHERE RoomId = @id;", conn);
-                freeCmd.Parameters.AddWithValue("@id", id);
-                await freeCmd.ExecuteNonQueryAsync();
+                using (var freeSlugCmd = new MySqlCommand(
+                    "UPDATE Rooms SET Slug = CONCAT(Slug, '-deleted-', Id, '-', UNIX_TIMESTAMP()) WHERE Id = @id AND Slug NOT LIKE '%-deleted-%'", conn))
+                {
+                    freeSlugCmd.Parameters.AddWithValue("@id", id);
+                    await freeSlugCmd.ExecuteNonQueryAsync();
+                }
+
+                using (var delUnitsCmd = new MySqlCommand("DELETE FROM RoomUnits WHERE RoomId = @id", conn))
+                {
+                    delUnitsCmd.Parameters.AddWithValue("@id", id);
+                    await delUnitsCmd.ExecuteNonQueryAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -799,21 +841,27 @@ namespace SriSakthiLodge_API.Services
                 using var conn = (MySqlConnection)_dbFactory.CreateConnection();
                 await conn.OpenAsync();
 
-                using var insertCmd = new MySqlCommand(@"
+                using (var createTableCmd = new MySqlCommand(@"
                     CREATE TABLE IF NOT EXISTS UploadedFiles (
                         FileName VARCHAR(255) PRIMARY KEY,
                         ContentType VARCHAR(100),
                         FileData LONGBLOB,
                         CreatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;", conn))
+                {
+                    await createTableCmd.ExecuteNonQueryAsync();
+                }
 
+                using (var insertCmd = new MySqlCommand(@"
                     INSERT INTO UploadedFiles (FileName, ContentType, FileData)
                     VALUES (@name, @type, @data)
-                    ON DUPLICATE KEY UPDATE FileData = @data, ContentType = @type;", conn);
-                insertCmd.Parameters.AddWithValue("@name", fileName);
-                insertCmd.Parameters.AddWithValue("@type", file.ContentType ?? "image/jpeg");
-                insertCmd.Parameters.AddWithValue("@data", bytes);
-                await insertCmd.ExecuteNonQueryAsync();
+                    ON DUPLICATE KEY UPDATE FileData = @data, ContentType = @type;", conn))
+                {
+                    insertCmd.Parameters.AddWithValue("@name", fileName);
+                    insertCmd.Parameters.AddWithValue("@type", file.ContentType ?? "image/jpeg");
+                    insertCmd.Parameters.AddWithValue("@data", bytes);
+                    await insertCmd.ExecuteNonQueryAsync();
+                }
             }
             catch (Exception ex)
             {
