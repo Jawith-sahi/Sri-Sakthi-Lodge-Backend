@@ -336,14 +336,110 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_Bookings_UpdatePaymentStatus_Admin", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Id", id);
-            cmd.Parameters.AddWithValue("p_PaymentStatus", req.PaymentStatus);
-            cmd.Parameters.AddWithValue("p_AmountPaid", (object?)req.AmountPaid ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("p_ChangedBy", staffUsername);
-            cmd.Parameters.AddWithValue("p_Notes", (object?)req.Notes ?? DBNull.Value);
+            using var tx = await conn.BeginTransactionAsync();
+            try
+            {
+                // 1. Fetch current booking details
+                using var fetchCmd = new MySqlCommand(
+                    "SELECT TotalAmount, PaymentStatus, IFNULL(AmountPaid, 0.00), Status, Source FROM Bookings WHERE Id = @Id;",
+                    conn, tx);
+                fetchCmd.Parameters.AddWithValue("@Id", id);
 
-            return await cmd.ExecuteNonQueryAsync() > 0;
+                decimal totalAmount = 0m;
+                string oldStatus = "unpaid";
+                decimal oldPaid = 0m;
+                string bookingStatus = "confirmed";
+                string source = "online";
+
+                using (var r = await fetchCmd.ExecuteReaderAsync())
+                {
+                    if (!await r.ReadAsync())
+                    {
+                        return false;
+                    }
+                    totalAmount = r.GetDecimal(0);
+                    oldStatus = r.IsDBNull(1) ? "unpaid" : r.GetString(1);
+                    oldPaid = r.IsDBNull(2) ? 0.00m : r.GetDecimal(2);
+                    bookingStatus = r.IsDBNull(3) ? "confirmed" : r.GetString(3);
+                    source = r.IsDBNull(4) ? "online" : r.GetString(4);
+                }
+
+                // 2. Calculate target AmountPaid
+                decimal targetAmountPaid = 0m;
+                string targetPaymentStatus = req.PaymentStatus?.Trim().ToLowerInvariant() ?? "unpaid";
+
+                if (targetPaymentStatus == "paid")
+                {
+                    targetAmountPaid = (req.AmountPaid.HasValue && req.AmountPaid.Value > 0)
+                        ? req.AmountPaid.Value
+                        : totalAmount;
+                }
+                else if (targetPaymentStatus == "partial")
+                {
+                    if (req.AmountPaid.HasValue && req.AmountPaid.Value > 0)
+                    {
+                        targetAmountPaid = req.AmountPaid.Value;
+                    }
+                    else
+                    {
+                        targetAmountPaid = Math.Round(totalAmount * 0.30m, 2);
+                    }
+                }
+                else
+                {
+                    targetPaymentStatus = "unpaid";
+                    targetAmountPaid = 0.00m;
+                }
+
+                // 3. Update Bookings table
+                using var updateCmd = new MySqlCommand(@"
+                    UPDATE Bookings
+                    SET PaymentStatus = @PaymentStatus,
+                        AmountPaid = @AmountPaid,
+                        UpdatedAt = NOW()
+                    WHERE Id = @Id;", conn, tx);
+                updateCmd.Parameters.AddWithValue("@PaymentStatus", targetPaymentStatus);
+                updateCmd.Parameters.AddWithValue("@AmountPaid", targetAmountPaid);
+                updateCmd.Parameters.AddWithValue("@Id", id);
+                await updateCmd.ExecuteNonQueryAsync();
+
+                // 4. Record payment difference if newly paid
+                decimal diff = targetAmountPaid - oldPaid;
+                if (diff > 0)
+                {
+                    var payLabel = targetPaymentStatus == "paid" ? "Full Payment" : "Advance Payment";
+                    using var payCmd = new MySqlCommand(@"
+                        INSERT INTO Payments (BookingId, Method, Amount, Status, Reference, PaidAt, CreatedAt)
+                        VALUES (@BookingId, 'manual', @Amount, 'paid', @Reference, NOW(), NOW());", conn, tx);
+                    payCmd.Parameters.AddWithValue("@BookingId", id);
+                    payCmd.Parameters.AddWithValue("@Amount", diff);
+                    payCmd.Parameters.AddWithValue("@Reference", $"Manual Payment ({payLabel})");
+                    await payCmd.ExecuteNonQueryAsync();
+                }
+
+                // 5. Record status history
+                var safeUser = string.IsNullOrWhiteSpace(staffUsername) ? "admin" : staffUsername;
+                var noteSuffix = !string.IsNullOrWhiteSpace(req.Notes) ? $" - {req.Notes.Trim()}" : "";
+                var historyText = $"{safeUser} [Payment: {targetPaymentStatus}, Paid: ₹{targetAmountPaid}{noteSuffix}]";
+                if (historyText.Length > 100) historyText = historyText.Substring(0, 100);
+
+                using var histCmd = new MySqlCommand(@"
+                    INSERT INTO BookingStatusHistory (BookingId, Status, ChangedBy)
+                    VALUES (@BookingId, @Status, @ChangedBy);", conn, tx);
+                histCmd.Parameters.AddWithValue("@BookingId", id);
+                histCmd.Parameters.AddWithValue("@Status", bookingStatus);
+                histCmd.Parameters.AddWithValue("@ChangedBy", historyText);
+                await histCmd.ExecuteNonQueryAsync();
+
+                await tx.CommitAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "Failed to update payment status for booking {BookingId}", id);
+                return false;
+            }
         }
 
         public async Task<bool> CancelAdminAsync(int id, CancelBookingRequest req, string staffUsername)

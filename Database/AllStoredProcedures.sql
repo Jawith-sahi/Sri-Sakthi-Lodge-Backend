@@ -1684,14 +1684,7 @@ BEGIN
         SET p_AmountPaid = 0.00;
     ELSEIF p_PaymentStatus = 'partial' THEN
         IF p_AmountPaid IS NULL OR p_AmountPaid <= 0 THEN
-            SELECT CAST(Value AS DECIMAL(5,2)) INTO v_AdvancePercentage 
-            FROM Settings WHERE `Key` = 'AdvancePaymentPercentage' LIMIT 1;
-            
-            IF v_AdvancePercentage IS NULL OR v_AdvancePercentage <= 0 THEN
-                SET v_AdvancePercentage = 30.00;
-            END IF;
-            
-            SET p_AmountPaid = ROUND(v_Total * (v_AdvancePercentage / 100.0), 2);
+            SET p_AmountPaid = ROUND(v_Total * 0.30, 2);
         END IF;
     END IF;
 
@@ -1712,10 +1705,8 @@ BEGIN
     -- Record in BookingStatusHistory
     INSERT INTO BookingStatusHistory (BookingId, Status, ChangedBy)
     VALUES (p_Id, (SELECT Status FROM Bookings WHERE Id = p_Id), 
-            CONCAT(p_ChangedBy, ' [Payment: ', p_PaymentStatus, ', Paid: ₹', p_AmountPaid, 
-                   IF(p_Notes IS NOT NULL AND TRIM(p_Notes) != '', CONCAT(' - ', p_Notes), ''), ']'));
-
-    SELECT 1 AS Success, 'Payment status updated successfully' AS Message;
+            LEFT(CONCAT(p_ChangedBy, ' [Payment: ', p_PaymentStatus, ', Paid: ₹', p_AmountPaid, 
+                   IF(p_Notes IS NOT NULL AND TRIM(p_Notes) != '', CONCAT(' - ', p_Notes), ''), ']'), 100));
 END$$
 
 DELIMITER ;
