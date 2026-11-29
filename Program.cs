@@ -281,4 +281,21 @@ app.UseAuthorization();
 
 app.MapControllers();
 
+// Auto-heal payment statuses on startup: if marked as paid while amount paid is less than total, fix to partial
+try
+{
+    if (!string.IsNullOrEmpty(rawConn))
+    {
+        using var initConn = new MySqlConnector.MySqlConnection(rawConn);
+        await initConn.OpenAsync();
+        using var healCmd = new MySqlConnector.MySqlCommand(@"
+            UPDATE Bookings
+            SET PaymentStatus = 'partial'
+            WHERE PaymentStatus = 'paid' AND AmountPaid > 0 AND TotalAmount > AmountPaid;
+        ", initConn);
+        await healCmd.ExecuteNonQueryAsync();
+    }
+}
+catch { }
+
 app.Run();

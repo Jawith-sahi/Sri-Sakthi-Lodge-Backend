@@ -218,6 +218,11 @@ namespace SriSakthiLodge_API.Services
                 }
                 catch { }
 
+                var rawPaymentStatus = r.GetString("PaymentStatus");
+                var resolvedPaymentStatus = (rawPaymentStatus == "paid" && totalAmount > amountPaid && amountPaid > 0)
+                    ? "partial"
+                    : rawPaymentStatus;
+
                 result.Items.Add(new BookingListItem
                 {
                     Id = r.GetInt32("Id"),
@@ -231,7 +236,7 @@ namespace SriSakthiLodge_API.Services
                     CheckOut = r.GetDateTime("CheckOut").ToString("yyyy-MM-dd"),
                     Nights = r.GetInt32("Nights"),
                     Status = r.GetString("Status"),
-                    PaymentStatus = r.GetString("PaymentStatus"),
+                    PaymentStatus = resolvedPaymentStatus,
                     TotalAmount = totalAmount,
                     AmountPaid = amountPaid,
                     BalanceAmount = balanceAmount,
@@ -393,12 +398,17 @@ namespace SriSakthiLodge_API.Services
             }
             catch { }
 
+            var rawPaymentStatus = r.GetString("PaymentStatus");
+            var resolvedPaymentStatus = (rawPaymentStatus == "paid" && totalAmount > amountPaid && amountPaid > 0)
+                ? "partial"
+                : rawPaymentStatus;
+
             var booking = new Booking
             {
                 Id = r.GetInt32("Id"),
                 Reference = r.GetString("Reference"),
                 Status = r.GetString("Status"),
-                PaymentStatus = r.GetString("PaymentStatus"),
+                PaymentStatus = resolvedPaymentStatus,
                 Source = r.GetString("Source"),
                 RoomId = r.GetInt32("RoomId"),
                 RoomName = r.GetString("RoomName"),

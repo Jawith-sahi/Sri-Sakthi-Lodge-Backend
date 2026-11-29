@@ -86,13 +86,8 @@ BEGIN
         SET Status = 'paid', PaidAt = NOW()
         WHERE Id = p_PaymentId AND BookingId = p_BookingId;
 
-        SELECT Amount INTO v_Amount FROM Payments WHERE Id = p_PaymentId;
-        IF v_Amount IS NULL THEN SET v_Amount = 0.00; END IF;
-
-        SELECT TotalAmount, IFNULL(AmountPaid, 0.00) INTO v_TotalAmount, v_CurrentPaid
-        FROM Bookings WHERE Id = p_BookingId;
-
-        SET v_NewPaid = v_CurrentPaid + v_Amount;
+        SELECT TotalAmount INTO v_TotalAmount FROM Bookings WHERE Id = p_BookingId;
+        SELECT COALESCE(SUM(Amount), 0.00) INTO v_NewPaid FROM Payments WHERE BookingId = p_BookingId AND Status = 'paid';
 
         UPDATE Bookings
         SET AmountPaid = v_NewPaid,

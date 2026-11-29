@@ -214,19 +214,118 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
-            using var cmd = new MySqlCommand("sp_Payments_VerifyUpi_Admin", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_BookingId", bookingId);
-            cmd.Parameters.AddWithValue("p_PaymentId", req.PaymentId);
-            cmd.Parameters.AddWithValue("p_Approved", req.Approved ? 1 : 0);
-            cmd.Parameters.AddWithValue("p_AdminUsername", username);
-            cmd.Parameters.AddWithValue("p_Notes", (object?)req.Notes ?? DBNull.Value);
-
-            using var r = await cmd.ExecuteReaderAsync();
-            if (await r.ReadAsync())
+            using var tx = await conn.BeginTransactionAsync();
+            try
             {
-                return r.GetInt32("Success") == 1;
+                if (req.Approved)
+                {
+                    // 1. Mark this payment as paid
+                    using var payCmd = new MySqlCommand(
+                        "UPDATE Payments SET Status = 'paid', PaidAt = NOW() WHERE Id = @payId AND BookingId = @bId;",
+                        conn, tx);
+                    payCmd.Parameters.AddWithValue("@payId", req.PaymentId);
+                    payCmd.Parameters.AddWithValue("@bId", bookingId);
+                    await payCmd.ExecuteNonQueryAsync();
+
+                    // 2. Compute exact sum of verified payments
+                    using var sumCmd = new MySqlCommand(
+                        "SELECT COALESCE(SUM(Amount), 0.00) FROM Payments WHERE BookingId = @bId AND Status = 'paid';",
+                        conn, tx);
+                    sumCmd.Parameters.AddWithValue("@bId", bookingId);
+                    var sumObj = await sumCmd.ExecuteScalarAsync();
+                    var totalPaid = sumObj != null && sumObj != DBNull.Value ? Convert.ToDecimal(sumObj) : 0.00m;
+
+                    // 3. Get total booking amount
+                    using var totalCmd = new MySqlCommand(
+                        "SELECT TotalAmount FROM Bookings WHERE Id = @bId;",
+                        conn, tx);
+                    totalCmd.Parameters.AddWithValue("@bId", bookingId);
+                    var totalObj = await totalCmd.ExecuteScalarAsync();
+                    var totalAmount = totalObj != null && totalObj != DBNull.Value ? Convert.ToDecimal(totalObj) : 0.00m;
+
+                    // 4. Determine status: totalPaid >= totalAmount => paid (Fully paid), totalPaid > 0 => partial (Advance paid), else unpaid
+                    var newPaymentStatus = (totalPaid >= totalAmount && totalAmount > 0)
+                        ? "paid"
+                        : (totalPaid > 0 ? "partial" : "unpaid");
+
+                    // 5. Update Bookings with accurate AmountPaid and PaymentStatus
+                    using var updateCmd = new MySqlCommand(@"
+                        UPDATE Bookings
+                        SET AmountPaid = @totalPaid,
+                            PaymentStatus = @paymentStatus,
+                            Status = 'confirmed'
+                        WHERE Id = @bId;", conn, tx);
+                    updateCmd.Parameters.AddWithValue("@totalPaid", totalPaid);
+                    updateCmd.Parameters.AddWithValue("@paymentStatus", newPaymentStatus);
+                    updateCmd.Parameters.AddWithValue("@bId", bookingId);
+                    await updateCmd.ExecuteNonQueryAsync();
+
+                    // 6. Record status history
+                    var noteText = string.IsNullOrWhiteSpace(req.Notes) ? "OK" : req.Notes.Trim();
+                    using var histCmd = new MySqlCommand(@"
+                        INSERT INTO BookingStatusHistory (BookingId, Status, ChangedBy)
+                        VALUES (@bId, 'confirmed', @changedBy);", conn, tx);
+                    histCmd.Parameters.AddWithValue("@bId", bookingId);
+                    histCmd.Parameters.AddWithValue("@changedBy", $"{username} (UPI Approved: {noteText})");
+                    await histCmd.ExecuteNonQueryAsync();
+                }
+                else
+                {
+                    // 1. Mark this payment as failed
+                    using var payCmd = new MySqlCommand(
+                        "UPDATE Payments SET Status = 'failed' WHERE Id = @payId AND BookingId = @bId;",
+                        conn, tx);
+                    payCmd.Parameters.AddWithValue("@payId", req.PaymentId);
+                    payCmd.Parameters.AddWithValue("@bId", bookingId);
+                    await payCmd.ExecuteNonQueryAsync();
+
+                    // 2. Re-calculate total paid from any remaining verified payments
+                    using var sumCmd = new MySqlCommand(
+                        "SELECT COALESCE(SUM(Amount), 0.00) FROM Payments WHERE BookingId = @bId AND Status = 'paid';",
+                        conn, tx);
+                    sumCmd.Parameters.AddWithValue("@bId", bookingId);
+                    var sumObj = await sumCmd.ExecuteScalarAsync();
+                    var totalPaid = sumObj != null && sumObj != DBNull.Value ? Convert.ToDecimal(sumObj) : 0.00m;
+
+                    using var totalCmd = new MySqlCommand(
+                        "SELECT TotalAmount FROM Bookings WHERE Id = @bId;",
+                        conn, tx);
+                    totalCmd.Parameters.AddWithValue("@bId", bookingId);
+                    var totalObj = await totalCmd.ExecuteScalarAsync();
+                    var totalAmount = totalObj != null && totalObj != DBNull.Value ? Convert.ToDecimal(totalObj) : 0.00m;
+
+                    var newPaymentStatus = (totalPaid >= totalAmount && totalAmount > 0)
+                        ? "paid"
+                        : (totalPaid > 0 ? "partial" : "unpaid");
+
+                    using var updateCmd = new MySqlCommand(@"
+                        UPDATE Bookings
+                        SET AmountPaid = @totalPaid,
+                            PaymentStatus = @paymentStatus
+                        WHERE Id = @bId;", conn, tx);
+                    updateCmd.Parameters.AddWithValue("@totalPaid", totalPaid);
+                    updateCmd.Parameters.AddWithValue("@paymentStatus", newPaymentStatus);
+                    updateCmd.Parameters.AddWithValue("@bId", bookingId);
+                    await updateCmd.ExecuteNonQueryAsync();
+
+                    var noteText = string.IsNullOrWhiteSpace(req.Notes) ? "Rejected" : req.Notes.Trim();
+                    using var histCmd = new MySqlCommand(@"
+                        INSERT INTO BookingStatusHistory (BookingId, Status, ChangedBy)
+                        VALUES (@bId, 'pending', @changedBy);", conn, tx);
+                    histCmd.Parameters.AddWithValue("@bId", bookingId);
+                    histCmd.Parameters.AddWithValue("@changedBy", $"{username} (UPI Rejected: {noteText})");
+                    await histCmd.ExecuteNonQueryAsync();
+                }
+
+                await tx.CommitAsync();
+                return true;
             }
-            return false;
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "Failed to verify UPI payment for booking {BookingId}", bookingId);
+                return false;
+            }
         }
     }
 }

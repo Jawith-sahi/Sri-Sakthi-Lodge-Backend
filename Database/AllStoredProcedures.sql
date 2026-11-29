@@ -1606,19 +1606,24 @@ CREATE PROCEDURE sp_Payments_VerifyUpi_Admin(
     IN p_Notes VARCHAR(255)
 )
 BEGIN
-    DECLARE v_Amount DECIMAL(10,2);
+    DECLARE v_TotalAmount DECIMAL(10,2);
+    DECLARE v_NewPaid DECIMAL(10,2);
 
     IF p_Approved = 1 THEN
         UPDATE Payments
         SET Status = 'paid', PaidAt = NOW()
         WHERE Id = p_PaymentId AND BookingId = p_BookingId;
 
-        SELECT Amount INTO v_Amount FROM Payments WHERE Id = p_PaymentId;
-        IF v_Amount IS NULL THEN SET v_Amount = 0.00; END IF;
+        SELECT TotalAmount INTO v_TotalAmount FROM Bookings WHERE Id = p_BookingId;
+        SELECT COALESCE(SUM(Amount), 0.00) INTO v_NewPaid FROM Payments WHERE BookingId = p_BookingId AND Status = 'paid';
 
         UPDATE Bookings
-        SET AmountPaid = AmountPaid + v_Amount,
-            PaymentStatus = CASE WHEN (AmountPaid + v_Amount) >= TotalAmount THEN 'paid' ELSE 'partial' END,
+        SET AmountPaid = v_NewPaid,
+            PaymentStatus = CASE 
+                WHEN v_NewPaid >= v_TotalAmount THEN 'paid' 
+                WHEN v_NewPaid > 0 THEN 'partial' 
+                ELSE 'unpaid' 
+            END,
             Status = 'confirmed'
         WHERE Id = p_BookingId;
 
