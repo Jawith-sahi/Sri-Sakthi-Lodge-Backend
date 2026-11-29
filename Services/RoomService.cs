@@ -362,8 +362,39 @@ namespace SriSakthiLodge_API.Services
             using var conn = (MySqlConnection)_dbFactory.CreateConnection();
             await conn.OpenAsync();
 
+            // 1. Release any slug or room units held by soft-deleted rooms so it never blocks creating a new room
+            try
+            {
+                using var cleanDeletedCmd = new MySqlCommand(
+                    "UPDATE Rooms SET Slug = CONCAT(Slug, '-deleted-', Id, '-', UNIX_TIMESTAMP()) WHERE (Slug = @slug OR NameEn = @nameEn) AND IsDeleted = 1", conn);
+                cleanDeletedCmd.Parameters.AddWithValue("@slug", req.Slug);
+                cleanDeletedCmd.Parameters.AddWithValue("@nameEn", req.NameEn);
+                await cleanDeletedCmd.ExecuteNonQueryAsync();
+
+                // Clean orphan RoomUnits for soft-deleted rooms so their room numbers can be re-assigned
+                using var cleanUnitsCmd = new MySqlCommand(
+                    "DELETE ru FROM RoomUnits ru INNER JOIN Rooms r ON r.Id = ru.RoomId WHERE r.IsDeleted = 1", conn);
+                await cleanUnitsCmd.ExecuteNonQueryAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Soft-deleted room cleanup warning");
+            }
+
+            // 2. Guarantee unique slug against active rooms
+            var finalSlug = req.Slug;
+            var counter = 2;
+            while (true)
+            {
+                using var checkCmd = new MySqlCommand("SELECT COUNT(*) FROM Rooms WHERE Slug = @slug AND IsDeleted = 0", conn);
+                checkCmd.Parameters.AddWithValue("@slug", finalSlug);
+                var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync());
+                if (count == 0) break;
+                finalSlug = $"{req.Slug}-{counter++}";
+            }
+
             using var cmd = new MySqlCommand("sp_Rooms_Create", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("p_Slug", req.Slug);
+            cmd.Parameters.AddWithValue("p_Slug", finalSlug);
             cmd.Parameters.AddWithValue("p_NameEn", req.NameEn);
             cmd.Parameters.AddWithValue("p_NameTa", req.NameTa);
             cmd.Parameters.AddWithValue("p_ShortDescEn", (object?)req.ShortDescEn ?? DBNull.Value);
@@ -430,6 +461,21 @@ namespace SriSakthiLodge_API.Services
             using var cmd = new MySqlCommand("sp_Rooms_Delete", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("p_Id", id);
             await cmd.ExecuteNonQueryAsync();
+
+            try
+            {
+                // Free up slug and remove units so room numbers/slug are immediately available
+                using var freeCmd = new MySqlCommand(
+                    "UPDATE Rooms SET Slug = CONCAT(Slug, '-deleted-', Id, '-', UNIX_TIMESTAMP()) WHERE Id = @id AND Slug NOT LIKE '%-deleted-%';" +
+                    "DELETE FROM RoomUnits WHERE RoomId = @id;", conn);
+                freeCmd.Parameters.AddWithValue("@id", id);
+                await freeCmd.ExecuteNonQueryAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Post-delete room unit/slug cleanup error");
+            }
+
             return true;
         }
 
