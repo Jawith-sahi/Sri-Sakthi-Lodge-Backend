@@ -292,6 +292,9 @@ try
             UPDATE Bookings
             SET PaymentStatus = 'partial'
             WHERE PaymentStatus = 'paid' AND AmountPaid > 0 AND TotalAmount > AmountPaid;
+
+            UPDATE RoomTypes SET NameTa = 'ஸ்டாண்டர்டு ஏசி அறை' WHERE NameEn = 'Standard A/C Room' AND (NameTa LIKE '%?%' OR NameTa = '');
+            UPDATE RoomTypes SET NameTa = 'ஏசி சூட் அறை' WHERE NameEn = 'A/C Suite Room' AND (NameTa LIKE '%?%' OR NameTa = '');
         ", initConn);
         await healCmd.ExecuteNonQueryAsync();
     }
