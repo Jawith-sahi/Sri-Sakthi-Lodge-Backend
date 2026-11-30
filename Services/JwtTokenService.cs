@@ -19,7 +19,7 @@ namespace SriSakthiLodge_API.Services
         public (AuthResponse auth, RefreshTokenInfo refresh) GenerateTokenPair(
             int userId, string username, string name, string role, bool isPersistent)
         {
-            var expiryMinutes = int.Parse(_config["Jwt:AccessTokenExpiryMinutes"] ?? "15");
+            var expiryMinutes = int.Parse(_config["Jwt:AccessTokenExpiryMinutes"] ?? "120");
             var slidingDays = int.Parse(_config["Jwt:RefreshTokenSlidingDays"] ?? "7");
             var absoluteDays = int.Parse(_config["Jwt:RefreshTokenAbsoluteDays"] ?? "30");
 

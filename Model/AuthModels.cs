@@ -14,6 +14,11 @@ namespace SriSakthiLodge_API.Model
         public string NewPassword { get; set; } = "";
     }
 
+    public class RefreshRequest
+    {
+        public string? RefreshToken { get; set; }
+    }
+
     // ---- Responses ----
     public class AuthResponse
     {

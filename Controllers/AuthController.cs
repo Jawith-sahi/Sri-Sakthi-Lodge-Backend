@@ -88,6 +88,7 @@ namespace SriSakthiLodge_API.Controllers
                 role = auth.Role,
                 token = auth.AccessToken,
                 accessToken = auth.AccessToken,
+                refreshToken = refresh.Token,
                 expiresAt = auth.ExpiresAt
             });
         }
@@ -97,7 +98,13 @@ namespace SriSakthiLodge_API.Controllers
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
-            if (Request.Cookies.TryGetValue("RefreshToken", out var refreshToken))
+            string? refreshToken = null;
+            if (Request.Headers.TryGetValue("X-Refresh-Token", out var headerToken))
+                refreshToken = headerToken.ToString();
+            else if (Request.Cookies.TryGetValue("RefreshToken", out var cookieToken))
+                refreshToken = cookieToken;
+
+            if (!string.IsNullOrWhiteSpace(refreshToken))
                 await _authService.LogoutAsync(refreshToken, GetIp());
 
             ClearCookies();
@@ -125,11 +132,21 @@ namespace SriSakthiLodge_API.Controllers
 
         // POST /api/v1/auth/refresh
         [HttpPost("refresh")]
-        public async Task<IActionResult> Refresh()
+        public async Task<IActionResult> Refresh([FromBody] RefreshRequest? req)
         {
-            if (!Request.Cookies.TryGetValue("RefreshToken", out var refreshToken))
+            string? refreshToken = req?.RefreshToken;
+            if (string.IsNullOrWhiteSpace(refreshToken) && Request.Headers.TryGetValue("X-Refresh-Token", out var headerToken))
             {
-                _logger.LogWarning("REFRESH FAILED: missing cookie");
+                refreshToken = headerToken.ToString();
+            }
+            if (string.IsNullOrWhiteSpace(refreshToken) && Request.Cookies.TryGetValue("RefreshToken", out var cookieToken))
+            {
+                refreshToken = cookieToken;
+            }
+
+            if (string.IsNullOrWhiteSpace(refreshToken))
+            {
+                _logger.LogWarning("REFRESH FAILED: missing refresh token in body, header, or cookie");
                 return Unauthorized(new { message = "Missing refresh token." });
             }
 
@@ -147,7 +164,14 @@ namespace SriSakthiLodge_API.Controllers
             SetRefreshCookie(newRefresh.Token, newRefresh.ExpiresAt, isPersistent);
 
             _logger.LogInformation("TOKEN REFRESH SUCCESS");
-            return Ok(new { message = "Refreshed.", accessToken = auth.AccessToken, token = auth.AccessToken, expiresAt = auth.ExpiresAt });
+            return Ok(new
+            {
+                message = "Refreshed.",
+                accessToken = auth.AccessToken,
+                token = auth.AccessToken,
+                refreshToken = newRefresh.Token,
+                expiresAt = auth.ExpiresAt
+            });
         }
 
         // POST /api/v1/auth/change-password
