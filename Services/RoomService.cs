@@ -1039,22 +1039,6 @@ namespace SriSakthiLodge_API.Services
                 var nameEn = r.GetString("NameEn");
                 var nameTa = r.GetString("NameTa");
 
-                // Auto-correct corrupted '????' question marks from legacy non-UTF8 DB inserts
-                if (string.IsNullOrWhiteSpace(nameTa) || nameTa.Contains("???") || nameTa.StartsWith("?"))
-                {
-                    nameTa = nameEn switch
-                    {
-                        "Standard A/C Room" or "Standard A/C" => "ஸ்டாண்டர்டு ஏசி அறை",
-                        "A/C Suite Room" or "A/C Suite" => "ஏசி சூட் அறை",
-                        "Deluxe A/C Room" or "Deluxe A/C" => "டீலக்ஸ் ஏசி அறை",
-                        "Single Bed Room" => "ஒற்றை படுக்கை அறை",
-                        "Double Bed Room" => "இரட்டை படுக்கை அறை",
-                        "Three Bed Room" => "மூன்று படுக்கை அறை",
-                        "Five Bed Room" => "ஐந்து படுக்கை அறை",
-                        _ => nameEn
-                    };
-                }
-
                 list.Add(new RoomType
                 {
                     Id = r.GetInt32("Id"),
