@@ -37,6 +37,15 @@ ON DUPLICATE KEY UPDATE
     IsActive = VALUES(IsActive),
     SortOrder = VALUES(SortOrder);
 
+-- Explicit update to guarantee UTF-8 Tamil names if seeded via non-UTF8 client
+UPDATE RoomTypes SET NameTa = 'ஸ்டாண்டர்டு ஏசி அறை' WHERE NameEn = 'Standard A/C Room';
+UPDATE RoomTypes SET NameTa = 'ஏசி சூட் அறை' WHERE NameEn = 'A/C Suite Room';
+UPDATE RoomTypes SET NameTa = 'டீலக்ஸ் ஏசி அறை' WHERE NameEn = 'Deluxe A/C Room';
+UPDATE RoomTypes SET NameTa = 'ஒற்றை படுக்கை அறை' WHERE NameEn = 'Single Bed Room';
+UPDATE RoomTypes SET NameTa = 'இரட்டை படுக்கை அறை' WHERE NameEn = 'Double Bed Room';
+UPDATE RoomTypes SET NameTa = 'மூன்று படுக்கை அறை' WHERE NameEn = 'Three Bed Room';
+UPDATE RoomTypes SET NameTa = 'ஐந்து படுக்கை அறை' WHERE NameEn = 'Five Bed Room';
+
 -- ── 2026-11-18: ADD SOFT DELETE COLUMNS TO ROOMS ──────────────────────────────
 ALTER TABLE Rooms ADD COLUMN IF NOT EXISTS IsDeleted TINYINT(1) NOT NULL DEFAULT 0 AFTER IsActive;
 ALTER TABLE Rooms ADD COLUMN IF NOT EXISTS DeletedAt DATETIME NULL AFTER IsDeleted;
